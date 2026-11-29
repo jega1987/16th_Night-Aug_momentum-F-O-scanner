@@ -63,15 +63,13 @@
 </style>
 </head>
 <body>
+{% with tab = "watch" %}{% include "_tabs.html" %}{% endwith %}
 {% set tq = ('&token=' ~ token) if token else '' %}
 {% set s = summary %}
 <header>
   <h1>Watch only &middot; Box setup</h1>
   <span class="lbl">not traded &middot; not in P&amp;L</span>
   <div class="spacer"></div>
-  <a class="btn" href="/?{{ tq[1:] }}">Live</a>
-  <a class="btn" href="/pnl?{{ tq[1:] }}">Signals &amp; P&amp;L</a>
-  <a class="btn" href="/performance?{{ tq[1:] }}">Analysis</a>
 </header>
 
 {% if not enabled %}

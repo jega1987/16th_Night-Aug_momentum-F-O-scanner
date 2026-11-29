@@ -270,9 +270,11 @@ async def main() -> int:
 
     # No path may lead back to the removed broker. The needle is assembled at
     # runtime so this check does not match its own source file.
+    # fixed_points.py is exempt: it only names the OTHER project's broker (the
+    # Nifty/BNF fixed points bot it displays), never connects to it.
     needle = "5" + "paisa"
     leftovers = [f.name for f in pathlib.Path(".").glob("*.py")
-                 if f.name != "selftest.py" and needle in f.read_text().lower()]
+                 if f.name not in ("selftest.py", "fixed_points.py") and needle in f.read_text().lower()]
     failures += not check("no removed-broker references remain", not leftovers,
                           ", ".join(leftovers) if leftovers else "clean")
     failures += not check("unknown FEED_MODE fails loudly instead of defaulting",

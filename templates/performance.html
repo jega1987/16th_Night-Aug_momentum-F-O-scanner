@@ -53,6 +53,7 @@
 </style>
 </head>
 <body>
+{% with tab = "perf" %}{% include "_tabs.html" %}{% endwith %}
 
 <header>
   <h1>Performance <span>/ {{ timeframe }} / last {{ days }}d</span></h1>
@@ -60,8 +61,6 @@
   {% for d in [7, 30, 90, 365] %}
     <a class="btn {% if days == d %}on{% endif %}" href="?days={{ d }}&tf={{ timeframe }}{% if token %}&token={{ token }}{% endif %}">{{ d }}d</a>
   {% endfor %}
-  <a class="btn" href="/?tf={{ timeframe }}{% if token %}&token={{ token }}{% endif %}">Live</a>
-  <a class="btn" href="/pnl{% if token %}?token={{ token }}{% endif %}">Signals &amp; P&amp;L</a>
   <a class="btn" href="/api/export.csv?days={{ days }}&tf={{ timeframe }}{% if token %}&token={{ token }}{% endif %}">CSV</a>
 </header>
 

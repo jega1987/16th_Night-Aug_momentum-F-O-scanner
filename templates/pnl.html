@@ -107,6 +107,7 @@
 </style>
 </head>
 <body>
+{% with tab = "pnl" %}{% include "_tabs.html" %}{% endwith %}
 {% set tq = ('&token=' ~ token) if token else '' %}
 {% set s = summary %}
 
@@ -117,9 +118,6 @@
   <nav class="navrow">
   <a class="btn {% if f.strategy != '1h' %}on{% endif %}" href="/pnl?strategy=15m{{ tq }}">15 Min</a>
   <a class="btn {% if f.strategy == '1h' %}on{% endif %}" href="/pnl?strategy=1h{{ tq }}">One Hour</a>
-  <a class="btn" href="/?{% if f.strategy == '1h' %}tf=1h{% endif %}{{ tq }}">Live</a>
-  <a class="btn" href="/performance?{{ tq[1:] }}">Analysis</a>
-  <a class="btn" href="/watch?{{ tq[1:] }}">Watch (Box)</a>
   <a class="btn" href="/api/export.csv?days=3650{{ tq }}">CSV</a>
   </nav>
 </header>

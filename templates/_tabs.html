@@ -1,0 +1,61 @@
+{#- One tab bar for every page, including /fixed (rendered by fixed_points.py).
+    Needs: tab ('live' | 'pnl' | 'perf' | 'watch' | 'fixed'), token, fixed_points_on.
+    Each tab has its own colour; the open tab is filled and the bar's underline takes its colour.
+    On the right: the broker feed behind the open tab (Kite for the scanner tabs, 5paisa for Fixed Points). -#}
+{% set _tq = ('?token=' ~ (token|urlencode)) if token else '' %}
+<style>
+  .tabbar{display:flex; align-items:flex-end; gap:10px; margin:-6px 0 12px;
+          border-bottom:2px solid var(--tc,#2b3540)}
+  .tabbar.on-live{--tc:#6aa8ff} .tabbar.on-pnl{--tc:#2ec4b6} .tabbar.on-perf{--tc:#a78bfa}
+  .tabbar.on-watch{--tc:#e0a53c} .tabbar.on-fixed{--tc:#f472b6}
+  .tabs{display:flex; gap:4px; align-items:flex-end; flex:1; min-width:0; overflow-x:auto; scrollbar-width:none}
+  .tabs::-webkit-scrollbar{display:none}
+  .tabs .tab{flex:0 0 auto; font:inherit; font-size:10.5px; letter-spacing:.08em; text-transform:uppercase;
+        text-decoration:none; white-space:nowrap; color:var(--c); padding:5px 10px 4px;
+        border:1px solid color-mix(in srgb,var(--c) 45%,transparent); border-bottom:0; border-radius:3px 3px 0 0;
+        background:color-mix(in srgb,var(--c) 7%,transparent)}
+  .tabs .tab:hover{background:color-mix(in srgb,var(--c) 18%,transparent)}
+  .tabs .tab:focus-visible{outline:2px solid var(--c); outline-offset:1px}
+  .tabs .tab.on{background:var(--c); border-color:var(--c); color:#0d1117; font-weight:600}
+  .t-live{--c:#6aa8ff} .t-pnl{--c:#2ec4b6} .t-perf{--c:#a78bfa} .t-watch{--c:#e0a53c} .t-fixed{--c:#f472b6}
+  .feedpill{flex:0 0 auto; display:inline-flex; align-items:center; gap:6px; margin-bottom:4px;
+        font-size:10px; letter-spacing:.1em; text-transform:uppercase; white-space:nowrap; color:var(--muted);
+        border:1px solid var(--rule); border-radius:2px; padding:3px 8px}
+  .feedpill .lbl{font-size:9.5px}
+  .feedpill .dot{width:7px; height:7px; border-radius:50%; background:var(--faint,#5c6875)}
+  .feedpill.ok{color:#3fcf8e; border-color:color-mix(in srgb,#3fcf8e 45%,transparent)} .feedpill.ok .dot{background:#3fcf8e}
+  .feedpill.idle{color:#e0a53c; border-color:color-mix(in srgb,#e0a53c 45%,transparent)} .feedpill.idle .dot{background:#e0a53c}
+  .feedpill.down{color:#e8566b; border-color:color-mix(in srgb,#e8566b 45%,transparent)} .feedpill.down .dot{background:#e8566b}
+  @media (max-width:640px){
+    .tabbar{flex-wrap:wrap; gap:6px; margin:-4px 0 10px}
+    .feedpill{order:-1; margin:0}
+    .tabs{flex-basis:100%}
+    .tabs .tab{padding:7px 10px 6px}
+  }
+</style>
+<div class="tabbar on-{{ tab }}">
+  <nav class="tabs" aria-label="Dashboards">
+    <a class="tab t-live{% if tab == 'live' %} on{% endif %}" href="/{{ _tq }}"{% if tab == 'live' %} aria-current="page"{% endif %}>F&amp;O + Index BB</a>
+    <a class="tab t-pnl{% if tab == 'pnl' %} on{% endif %}" href="/pnl{{ _tq }}"{% if tab == 'pnl' %} aria-current="page"{% endif %}>Signals &amp; P&amp;L</a>
+    <a class="tab t-perf{% if tab == 'perf' %} on{% endif %}" href="/performance{{ _tq }}"{% if tab == 'perf' %} aria-current="page"{% endif %}>Analysis</a>
+    <a class="tab t-watch{% if tab == 'watch' %} on{% endif %}" href="/watch{{ _tq }}"{% if tab == 'watch' %} aria-current="page"{% endif %}>Watch (Box)</a>
+    {% if fixed_points_on %}<a class="tab t-fixed{% if tab == 'fixed' %} on{% endif %}" href="/fixed{{ _tq }}"{% if tab == 'fixed' %} aria-current="page"{% endif %} title="Nifty / Bank Nifty fixed points bot (other Railway project)">Nifty/BNF Fixed Points</a>{% endif %}
+  </nav>
+  <span class="feedpill" id="feedPill" role="status" title="Broker feed for this tab">
+    <span class="lbl">feed</span><span class="dot"></span><span id="feedText">checking…</span>
+  </span>
+</div>
+<script>(function(){
+  var n=document.querySelector('.tabs'),a=n&&n.querySelector('.on');
+  if(a&&n.scrollWidth>n.clientWidth)n.scrollLeft=a.offsetLeft-n.offsetLeft-12;
+  var pill=document.getElementById('feedPill'),txt=document.getElementById('feedText');
+  var tok={{ (token or '')|tojson }}, which={{ ('fixed' if tab == 'fixed' else 'bb')|tojson }};
+  function load(){
+    fetch('/api/feed?which='+which+(tok?'&token='+encodeURIComponent(tok):''),{cache:'no-store',credentials:'same-origin'})
+      .then(function(r){return r.json();})
+      .then(function(d){txt.textContent=d.text||'unknown';pill.className='feedpill '+(d.state||'down');
+        pill.title='Broker feed for this tab: '+(d.broker||'?')+(d.detail?' — '+d.detail:'');})
+      .catch(function(){txt.textContent='feed status unavailable';pill.className='feedpill down';});
+  }
+  load(); setInterval(function(){if(document.visibilityState==='visible')load();},30000);
+})();</script>
