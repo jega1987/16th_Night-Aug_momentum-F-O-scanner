@@ -110,6 +110,13 @@ def require_token(request: Request, token: Optional[str] = Query(default=None)):
     return True
 
 
+# Second tab: the Nifty/BNF fixed points bot (other Railway project) on /fixed.
+import fixed_points  # noqa: E402
+
+app.include_router(fixed_points.build_router(require_token))
+templates.env.globals["fixed_points_on"] = fixed_points.enabled()
+
+
 # --------------------------------------------------------------------------- #
 @app.get("/health")
 async def health(db: Session = Depends(get_db)):
@@ -338,6 +345,58 @@ def _live_status() -> dict:
         return livestate.status()
     except Exception:
         return {"redis": False}
+
+
+BROKER_NAMES = {"kite": "Kite", "mock": "Mock"}
+
+
+def _bb_feed_status() -> dict:
+    """
+    Which broker feeds the F&O / Index BB scanner, and whether it is connected.
+    With a separate worker (RUN_SCHEDULER=false here) the worker's Redis
+    heartbeat is the truth - this web process may hold its own connection, but
+    the worker is the one scanning. Without Redis, fall back to this process.
+    """
+    mode = cfg.FEED_MODE
+    broker = BROKER_NAMES.get(mode, mode.title() or "?")
+    if mode == "mock":
+        return {"broker": broker, "state": "idle", "text": "Mock feed · synthetic prices", "detail": ""}
+    market_open = MarketClock.is_market_open()
+    live = _live_status()
+    if cfg.RUN_SCHEDULER or not live.get("redis"):
+        ok = bool(state.feed_connected)
+        detail = state.feed_error or state.config_error or ""
+        if ok:
+            return {"broker": broker, "state": "ok", "text": f"{broker} · connected", "detail": detail}
+        return {"broker": broker, "state": "down" if market_open else "idle",
+                "text": f"{broker} · not connected", "detail": detail}
+    w = live.get("worker")
+    if not w:                                   # heartbeat expires 90 s after the worker stops
+        return {"broker": broker, "state": "down" if market_open else "idle",
+                "text": f"{broker} · worker off" + ("" if market_open else " (market closed)"),
+                "detail": "no worker heartbeat in the last 90 s"}
+    # the scan heartbeat carries no 'feed' key, but a scan only runs on a connected feed
+    ok = bool(w.get("feed", True))
+    seen = str(w.get("at", ""))[11:19]
+    stream = w.get("stream")
+    bits = [f"worker seen {seen}" if seen else "",
+            "live stream" if stream else ("REST polling" if stream is False else "")]
+    return {"broker": broker, "state": "ok" if ok else "down",
+            "text": f"{broker} · {'connected' if ok else 'not connected'}",
+            "detail": " · ".join(b for b in bits if b)}
+
+
+@app.get("/api/feed")
+async def api_feed(which: str = Query(default="bb"), _=Depends(require_token)):
+    """Broker feed behind the open tab: 'bb' (this scanner) or 'fixed' (the Nifty/BNF bot)."""
+    try:
+        if which == "fixed":
+            return JSONResponse(await fixed_points.feed_status(), headers={"Cache-Control": "no-store"})
+        return JSONResponse(_bb_feed_status(), headers={"Cache-Control": "no-store"})
+    except Exception as exc:
+        logger.exception("[Feed] status failed")
+        return JSONResponse({"broker": "?", "state": "down", "text": "feed status unavailable",
+                             "detail": str(exc)}, status_code=500)
 
 
 @app.get("/api/live")

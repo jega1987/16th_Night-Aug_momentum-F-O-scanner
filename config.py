@@ -504,6 +504,22 @@ class StrategyConfig:
     DASHBOARD_TOKEN: str = os.getenv("DASHBOARD_TOKEN", "")             # blank = no auth
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO").upper()
 
+    # ---------- Nifty/BNF fixed points bot (second dashboard tab) ----------
+    # The other Railway project (Banknifty_option_strategy_5thNov) is shown on
+    # /fixed of this dashboard, so both bots live behind one link. This server
+    # fetches that bot's page and JSON and passes them through; nothing on the
+    # other bot changes. Blank URL turns the tab off.
+    FIXED_POINTS_URL: str = os.getenv(
+        "FIXED_POINTS_URL",
+        "https://bankniftyoptionstrategy5thnov-production.up.railway.app").strip().rstrip("/")
+    # That bot's DASHBOARD_TOKEN, if it has one. Sent server-to-server only,
+    # never to the browser.
+    FIXED_POINTS_TOKEN: str = os.getenv("FIXED_POINTS_TOKEN", "")
+    # Pause / Square-off for the fixed points bot from this dashboard. Off by
+    # default: this page may be open to anyone with the link, and those
+    # buttons close real positions.
+    FIXED_POINTS_CONTROLS: bool = _bool("FIXED_POINTS_CONTROLS", False)
+
 
     # ---------- Kite Connect ----------
     KITE_API_KEY: str = os.getenv("KITE_API_KEY", "")
