@@ -26,11 +26,14 @@
   .feedpill.ok{color:#3fcf8e; border-color:color-mix(in srgb,#3fcf8e 45%,transparent)} .feedpill.ok .dot{background:#3fcf8e}
   .feedpill.idle{color:#e0a53c; border-color:color-mix(in srgb,#e0a53c 45%,transparent)} .feedpill.idle .dot{background:#e0a53c}
   .feedpill.down{color:#e8566b; border-color:color-mix(in srgb,#e8566b 45%,transparent)} .feedpill.down .dot{background:#e8566b}
+  /* phones: every tab stays on screen (two rows) - no sideways swipe to find Fixed Points */
   @media (max-width:640px){
-    .tabbar{flex-wrap:wrap; gap:6px; margin:-4px 0 10px}
+    .tabbar{flex-wrap:wrap; gap:6px; margin:-4px 0 10px; padding-bottom:6px}
     .feedpill{order:-1; margin:0}
-    .tabs{flex-basis:100%}
-    .tabs .tab{padding:7px 10px 6px}
+    .tabs{flex-basis:100%; flex-wrap:wrap; gap:5px; overflow:visible}
+    .tabs .tab{flex:1 1 auto; text-align:center; padding:8px 8px; border-bottom:1px solid color-mix(in srgb,var(--c) 45%,transparent);
+               border-radius:3px}
+    .tabs .tab.on{border-color:var(--c)}
   }
 </style>
 <div class="tabbar on-{{ tab }}">
