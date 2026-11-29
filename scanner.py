@@ -65,6 +65,8 @@ class IndexScanner:
         self.budget = budget
         self.universe = universe
         self.filters = FilterEngine(cfg)
+        from regime import RegimeGate
+        self.regime = RegimeGate(feed)
         self.last_scan_at = None
         self.last_error: Optional[str] = None
         self._armed: Dict[str, tuple] = {}
@@ -438,6 +440,20 @@ class IndexScanner:
             logger.debug("[Scanner] %s rejected: %s", symbol, result.reason)
             if watch.enabled() and not one_hour:
                 self._watch(symbol, df, htf, oi, sqz_df, vol_baseline, timeframe, result.reason)
+            return None
+
+        # Market-regime gates (29 Nov 2026): INDIA VIX percentile and N-day
+        # trend. Only reached by setups that passed every other check, so the
+        # daily-candle fetch costs a handful of calls a day.
+        try:
+            regime_why = await self.regime.check(symbol, result.direction, one_hour)
+        except Exception as exc:
+            logger.warning("[Regime] %s check failed (%s) - passing", symbol, exc)
+            regime_why = None
+        if regime_why:
+            logger.info("[Scanner] %s %s rejected: %s", symbol, result.direction, regime_why)
+            self._log_scan(symbol, label, result.meta, passed=False, reason=regime_why,
+                           composite=result.scores.get("composite"), factors=result.scores)
             return None
 
         blocked = (self._one_hour_block(symbol) if one_hour

@@ -395,6 +395,16 @@ class StrategyConfig:
     # 18 Nov (user OK): 1-year backtest 1h cap off +33.6R / P(loss) 2% vs cap on
     # +18.2R / 8%. The 15m live scanner keeps RSI_EXHAUSTION_FILTER as set.
     ONEHOUR_RSI_CAP: bool = _bool("ONEHOUR_RSI_CAP", False)
+    # Market-regime gates (regime.py), live from 30 Nov 2026 (user OK 29 Nov).
+    # 1-year Dhan backtest 'vixcombo': 15m VIX25 + 60-day trend +27.0R,
+    # P(loss) 1.7% vs base +12.0R / 31%; One Hour VIX25 +38.2R / 0.2% vs
+    # +32.2R / 2.8%. VIX_PCT_MIN_* = minimum INDIA VIX percentile (prev close
+    # vs 120 sessions), 0 = off. TREND_DAYS_* = N-day trend must agree, 0 = off.
+    REGIME_FILTERS: bool = _bool("REGIME_FILTERS", True)
+    VIX_PCT_MIN_15M: float = _float("VIX_PCT_MIN_15M", 25.0)
+    VIX_PCT_MIN_1H: float = _float("VIX_PCT_MIN_1H", 25.0)
+    TREND_DAYS_15M: int = _int("TREND_DAYS_15M", 60)
+    TREND_DAYS_1H: int = _int("TREND_DAYS_1H", 0)
     # First-break replay options (14 Nov 2026 backtest). Off for the 15m track.
     FIRST_BREAK_FULL_MEMORY: bool = _bool("FIRST_BREAK_FULL_MEMORY", False)
     ONE_BREAK_PER_COIL: bool = _bool("ONE_BREAK_PER_COIL", False)
