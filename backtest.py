@@ -163,6 +163,25 @@ def squeeze_bars(store, d5: pd.DataFrame, tf: str) -> pd.DataFrame:
     return store.resample(d5, tf).reset_index(drop=True)
 
 
+_DAILY_CACHE: Dict[str, pd.DataFrame] = {}
+
+
+def daily_closes(symbol: str) -> pd.DataFrame:
+    """Stored daily closes (hist_candles '1d', up to 5 years): columns date, close."""
+    if symbol not in _DAILY_CACHE:
+        from sqlalchemy import text as _text
+        from database import engine as _eng
+        with _eng.connect() as conn:
+            dd = pd.read_sql(_text("SELECT timestamp, close FROM hist_candles WHERE symbol = :s "
+                                   "AND timeframe = '1d' ORDER BY timestamp"), conn, params={"s": symbol})
+        if not dd.empty:
+            dd["date"] = pd.to_datetime(dd["timestamp"]).dt.date
+            dd = dd.drop_duplicates("date")[["date", "close"]].reset_index(drop=True)
+            dd["close"] = dd["close"].astype(float)
+        _DAILY_CACHE[symbol] = dd
+    return _DAILY_CACHE[symbol]
+
+
 class SymbolBacktest:
     """Signals and simulated trades for one symbol."""
 
@@ -610,6 +629,53 @@ class SymbolBacktest:
                 t["ema200_gap_pct"] = round((c / self._e200[j] - 1) * 100, 2)
                 if (want == 1 and c <= self._e200[j]) or (want == -1 and c >= self._e200[j]):
                     return f"200 EMA ({e200_tf}) against entry"
+        # 29-Nov quant momentum ideas. Daily values use closes up to the
+        # previous session only (known before today's open).
+        rs_n = int(getattr(cfg, "BT_RS_DAYS", 0) or 0)
+        ts_n = int(getattr(cfg, "BT_TSMOM_DAYS", 0) or 0)
+        if rs_n or ts_n:
+            if not hasattr(self, "_d_dates"):
+                dd = daily_closes(self.symbol)
+                self._d_dates = np.array(dd["date"].values if len(dd) else [], dtype=object)
+                self._d_close = dd["close"].values if len(dd) else np.array([])
+                nd = daily_closes(getattr(cfg, "BT_RS_INDEX", "NIFTY 50"))
+                self._n_map = dict(zip(nd["date"], nd["close"])) if len(nd) else {}
+                self._day5_all = pd.to_datetime(self.d5["timestamp"]).dt.date.values
+            day = self._day5_all[i]
+            k = int(np.searchsorted(self._d_dates, day)) - 1      # last session before today
+            def ret(n):
+                if k - n < 0:
+                    return None
+                return self._d_close[k] / self._d_close[k - n] - 1
+            if ts_n:
+                r = ret(ts_n)
+                if r is not None:
+                    t["tsmom_pct"] = round(r * 100, 2)
+                    if (want == 1 and r <= 0) or (want == -1 and r >= 0):
+                        return f"{ts_n}-day trend against entry"
+            if rs_n and self.symbol != getattr(cfg, "BT_RS_INDEX", "NIFTY 50"):
+                r = ret(rs_n)
+                if r is not None and k - rs_n >= 0:
+                    n1, n0 = self._n_map.get(self._d_dates[k]), self._n_map.get(self._d_dates[k - rs_n])
+                    if n1 and n0:
+                        rs = r - (n1 / n0 - 1)
+                        t["rs_pct"] = round(rs * 100, 2)
+                        if (want == 1 and rs <= 0) or (want == -1 and rs >= 0):
+                            return "relative strength vs NIFTY against entry"
+        # Breakout thrust: candle range vs ATR and where it closes in its range.
+        if getattr(cfg, "BT_THRUST", False):
+            if not hasattr(self, "_atr5"):
+                from indicators import atr as _atr
+                self._atr5 = _atr(self.d5, 14).values
+            h, l = float(self.d5["high"].iloc[i]), float(self.d5["low"].iloc[i])
+            c = float(self.d5["close"].iloc[i])
+            a = self._atr5[i]
+            if h > l and a and not np.isnan(a):
+                loc = (c - l) / (h - l) if want == 1 else (h - c) / (h - l)
+                size = (h - l) / a
+                t["thrust_size"], t["thrust_loc"] = round(size, 2), round(loc, 2)
+                if size < getattr(cfg, "BT_THRUST_MIN_ATR", 1.0) or loc < getattr(cfg, "BT_THRUST_MIN_LOC", 0.6):
+                    return "weak breakout thrust"
         # 25-Nov (INDHOTEL): the entry candle must close in the trade direction.
         if getattr(cfg, "BT_ENTRY_CANDLE_DIR", False):
             o, c = float(self.d5["open"].iloc[i]), float(self.d5["close"].iloc[i])
@@ -981,6 +1047,24 @@ PRESETS = {
                             RSI_EXHAUSTION_FILTER=False, BT_EMA200_TF="60m")),
         ("1h-e200-1d", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
                             RSI_EXHAUSTION_FILTER=False, BT_EMA200_TF="1d")),
+    ],
+    # 29-Nov (user): quant momentum ideas, one at a time (old carry rules).
+    "quantmom": [
+        ("15m-base", {"SIGNAL_START_TIME": "09:15"}),
+        ("15m-rs20", {"SIGNAL_START_TIME": "09:15", "BT_RS_DAYS": 20}),
+        ("15m-tsmom60", {"SIGNAL_START_TIME": "09:15", "BT_TSMOM_DAYS": 60}),
+        ("15m-thrust", {"SIGNAL_START_TIME": "09:15", "BT_THRUST": True}),
+        ("15m-vix25", {"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0}),
+        ("1h-base", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                         RSI_EXHAUSTION_FILTER=False)),
+        ("1h-rs20", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                         RSI_EXHAUSTION_FILTER=False, BT_RS_DAYS=20)),
+        ("1h-tsmom60", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                            RSI_EXHAUSTION_FILTER=False, BT_TSMOM_DAYS=60)),
+        ("1h-thrust", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                           RSI_EXHAUSTION_FILTER=False, BT_THRUST=True)),
+        ("1h-vix25", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                          RSI_EXHAUSTION_FILTER=False, BT_VIX_PCT_MIN=25.0)),
     ],
     "sqztf": [
         ("15m-live", {}),
