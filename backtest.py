@@ -575,6 +575,41 @@ class SymbolBacktest:
             j = self._htf_j[i]
             if j >= self._htf_need and int(self._htf_dir[j]) != want:
                 return f"{htf_tf} trend against entry"
+        # 29-Nov (user): 200 EMA filter. CALL only above / PUT only below the
+        # EMA200 of the last COMPLETED bar of BT_EMA200_TF (15m, 60m or 1d;
+        # 1d uses the 5-year stored daily history).
+        e200_tf = getattr(cfg, "BT_EMA200_TF", None)
+        if e200_tf:
+            if not hasattr(self, "_e200"):
+                from indicators import bar_done_times
+                if e200_tf in ("1d", "day"):
+                    from sqlalchemy import text as _text
+                    from database import engine as _eng
+                    with _eng.connect() as conn:
+                        dd = pd.read_sql(_text("SELECT timestamp, close FROM hist_candles WHERE symbol = :s "
+                                               "AND timeframe = '1d' ORDER BY timestamp"),
+                                         conn, params={"s": self.symbol})
+                    if dd.empty:
+                        self._e200, self._e200_done = np.array([]), np.array([], dtype="datetime64[ns]")
+                    else:
+                        dd["timestamp"] = pd.to_datetime(dd["timestamp"]).dt.normalize()
+                        dd = dd.drop_duplicates("timestamp")
+                        self._e200 = dd["close"].astype(float).ewm(span=200, adjust=False).mean().values
+                        self._e200[:199] = np.nan
+                        self._e200_done = (dd["timestamp"] + pd.Timedelta(hours=15, minutes=30)).values
+                else:
+                    hb = self._bars(e200_tf)
+                    e = hb["close"].astype(float).ewm(span=200, adjust=False).mean().values
+                    e[:199] = np.nan
+                    self._e200, self._e200_done = e, bar_done_times(hb)
+                self._e200_j = (np.searchsorted(self._e200_done, self.bar_close, side="right") - 1
+                                if len(self._e200) else np.full(len(self.bar_close), -1))
+            j = self._e200_j[i]
+            if j >= 0 and not np.isnan(self._e200[j]):
+                c = float(self.d5["close"].iloc[i])
+                t["ema200_gap_pct"] = round((c / self._e200[j] - 1) * 100, 2)
+                if (want == 1 and c <= self._e200[j]) or (want == -1 and c >= self._e200[j]):
+                    return f"200 EMA ({e200_tf}) against entry"
         # 25-Nov (INDHOTEL): the entry candle must close in the trade direction.
         if getattr(cfg, "BT_ENTRY_CANDLE_DIR", False):
             o, c = float(self.d5["open"].iloc[i]), float(self.d5["close"].iloc[i])
@@ -933,6 +968,19 @@ PRESETS = {
                                RSI_EXHAUSTION_FILTER=False, BT_HTF_TF="1d", BT_HTF_MODE="ema2050")),
         ("1h-1d-st", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
                           RSI_EXHAUSTION_FILTER=False, BT_HTF_TF="1d", BT_HTF_MODE="st")),
+    ],
+    # 29-Nov (user): 200 EMA filter (old carry rules, no same-day exit).
+    "ema200": [
+        ("15m-base", {"SIGNAL_START_TIME": "09:15"}),
+        ("15m-e200-15m", {"SIGNAL_START_TIME": "09:15", "BT_EMA200_TF": "15m"}),
+        ("15m-e200-1h", {"SIGNAL_START_TIME": "09:15", "BT_EMA200_TF": "60m"}),
+        ("15m-e200-1d", {"SIGNAL_START_TIME": "09:15", "BT_EMA200_TF": "1d"}),
+        ("1h-base", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                         RSI_EXHAUSTION_FILTER=False)),
+        ("1h-e200-1h", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                            RSI_EXHAUSTION_FILTER=False, BT_EMA200_TF="60m")),
+        ("1h-e200-1d", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                            RSI_EXHAUSTION_FILTER=False, BT_EMA200_TF="1d")),
     ],
     "sqztf": [
         ("15m-live", {}),
