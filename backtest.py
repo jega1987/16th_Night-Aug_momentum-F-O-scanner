@@ -1055,6 +1055,11 @@ PRESETS = {
         ("15m-tsmom60", {"SIGNAL_START_TIME": "09:15", "BT_TSMOM_DAYS": 60}),
         ("15m-thrust", {"SIGNAL_START_TIME": "09:15", "BT_THRUST": True}),
         ("15m-vix25", {"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0}),
+        # Best single filters so far (29 Nov): 200 EMA on 15m, 1h Supertrend; and together.
+        ("15m-e200", {"SIGNAL_START_TIME": "09:15", "BT_EMA200_TF": "15m"}),
+        ("15m-e200+1hst", {"SIGNAL_START_TIME": "09:15", "BT_EMA200_TF": "15m",
+                           "BT_HTF_TF": "60m", "BT_HTF_MODE": "st"}),
+        ("15m-e200+rs20", {"SIGNAL_START_TIME": "09:15", "BT_EMA200_TF": "15m", "BT_RS_DAYS": 20}),
         ("1h-base", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
                          RSI_EXHAUSTION_FILTER=False)),
         ("1h-rs20", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
