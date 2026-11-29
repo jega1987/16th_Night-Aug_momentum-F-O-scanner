@@ -184,6 +184,7 @@ class SymbolBacktest:
             if tf not in bars_by_tf:
                 bars_by_tf[tf] = squeeze_bars(store, self.d5, tf)
             return bars_by_tf[tf]
+        self._bars = bars
         self.sqz_tf = getattr(cfg, "BT_SQZ_TF", "15m") or "15m"
         st_tf = getattr(cfg, "BT_ST_TF", "15m") or "15m"
         self.st_tf = self.sqz_tf if st_tf == "sqz" else st_tf
@@ -548,6 +549,32 @@ class SymbolBacktest:
                     return "EMA20/50 against entry"
                 if self._ema_fresh is not None and not self._ema_fresh[j]:
                     return "no fresh EMA20/50 cross"
+        # 29-Nov (user): higher-timeframe confirmation. Trade only in the
+        # direction of the last COMPLETED bar of BT_HTF_TF (60m for the 15m
+        # track, 1d for One Hour): ema20 = close vs EMA20, ema2050 = EMA20 vs
+        # EMA50, st = Supertrend direction.
+        htf_tf = getattr(cfg, "BT_HTF_TF", None)
+        if htf_tf:
+            if not hasattr(self, "_htf_dir"):
+                from indicators import bar_done_times
+                hb = self._bars(htf_tf)
+                mode = getattr(cfg, "BT_HTF_MODE", "ema20") or "ema20"
+                cl = hb["close"].astype(float)
+                if mode == "ema2050":
+                    d = np.where(cl.ewm(span=20, adjust=False).mean() > cl.ewm(span=50, adjust=False).mean(), 1, -1)
+                    need = 50
+                elif mode == "st":
+                    from indicators import supertrend
+                    d = supertrend(hb, cfg.ST_PERIOD, cfg.ST_MULT)[1].values.astype(int)
+                    need = cfg.ST_PERIOD + 2
+                else:
+                    d = np.where(cl > cl.ewm(span=20, adjust=False).mean(), 1, -1)
+                    need = 20
+                self._htf_dir, self._htf_need = d, need
+                self._htf_j = np.searchsorted(bar_done_times(hb), self.bar_close, side="right") - 1
+            j = self._htf_j[i]
+            if j >= self._htf_need and int(self._htf_dir[j]) != want:
+                return f"{htf_tf} trend against entry"
         # 25-Nov (INDHOTEL): the entry candle must close in the trade direction.
         if getattr(cfg, "BT_ENTRY_CANDLE_DIR", False):
             o, c = float(self.d5["open"].iloc[i]), float(self.d5["close"].iloc[i])
@@ -891,6 +918,21 @@ PRESETS = {
         ("1h-both", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
                          RSI_EXHAUSTION_FILTER=False, BT_EXIT_SAMEDAY_NO_T1=True,
                          BT_ENTRY_CANDLE_DIR=True, BT_STRETCH_USED=True)),
+    ],
+    # 29-Nov (user): higher-timeframe confirmation (old carry rules, no same-day exit).
+    "htf": [
+        ("15m-base", {"SIGNAL_START_TIME": "09:15"}),
+        ("15m-1h-ema20", {"SIGNAL_START_TIME": "09:15", "BT_HTF_TF": "60m", "BT_HTF_MODE": "ema20"}),
+        ("15m-1h-ema2050", {"SIGNAL_START_TIME": "09:15", "BT_HTF_TF": "60m", "BT_HTF_MODE": "ema2050"}),
+        ("15m-1h-st", {"SIGNAL_START_TIME": "09:15", "BT_HTF_TF": "60m", "BT_HTF_MODE": "st"}),
+        ("1h-base", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                         RSI_EXHAUSTION_FILTER=False)),
+        ("1h-1d-ema20", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                             RSI_EXHAUSTION_FILTER=False, BT_HTF_TF="1d", BT_HTF_MODE="ema20")),
+        ("1h-1d-ema2050", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                               RSI_EXHAUSTION_FILTER=False, BT_HTF_TF="1d", BT_HTF_MODE="ema2050")),
+        ("1h-1d-st", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                          RSI_EXHAUSTION_FILTER=False, BT_HTF_TF="1d", BT_HTF_MODE="st")),
     ],
     "sqztf": [
         ("15m-live", {}),
