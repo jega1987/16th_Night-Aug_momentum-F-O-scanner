@@ -529,6 +529,14 @@ async def pnl_page(request: Request,
     return templates.TemplateResponse(request, "pnl.html", ctx)
 
 
+@app.get("/controls")
+async def controls_page(request: Request, token: Optional[str] = Query(default=None),
+                        _=Depends(require_token)):
+    """Controls tab: hard-filter switches, one column per strategy (30 Nov 2026)."""
+    ctx = {"token": token or "", "now": now_naive().strftime("%d %b %Y, %H:%M IST")}
+    return templates.TemplateResponse(request, "controls.html", ctx)
+
+
 @app.get("/watch")
 async def watch_page(request: Request, days: int = Query(default=60, ge=1, le=365),
                      token: Optional[str] = Query(default=None), _=Depends(require_token)):
