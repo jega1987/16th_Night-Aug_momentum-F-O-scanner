@@ -9,7 +9,7 @@ and the first values. Never prints credentials.
 import itertools
 import json
 
-from dhan_data import DhanClient, DhanError
+from dhan_data import DhanData, DhanError
 
 FIELDS = ["open", "high", "low", "close", "iv", "volume", "strike", "oi", "spot"]
 
@@ -29,7 +29,7 @@ def summary(data):
 
 
 def main():
-    dh = DhanClient()
+    dh = DhanData()
     dh.login()
     m = dh.instrument_map(["RELIANCE", "SBIN"])
     print("PROBE map", json.dumps({k: v for k, v in m.items()}), flush=True)
