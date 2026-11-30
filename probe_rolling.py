@@ -34,28 +34,29 @@ def main():
     m = dh.instrument_map(["RELIANCE", "SBIN"])
     print("PROBE map", json.dumps({k: v for k, v in m.items()}), flush=True)
     cases = []
-    for sym in ("RELIANCE", "SBIN"):
-        sid = m.get(sym, ("", "", ""))[0]
-        for sid_t, flag, code, iv in itertools.product((int, str), ("MONTH", "M"), (1, 0), ("5", 5)):
-            cases.append((sym, {"exchangeSegment": "NSE_FNO", "interval": iv,
-                                "securityId": sid_t(sid) if sid else sid, "instrument": "OPTSTK",
-                                "expiryFlag": flag, "expiryCode": code, "strike": "ATM",
-                                "drvOptionType": "CALL", "requiredData": FIELDS,
-                                "fromDate": "2026-10-01", "toDate": "2026-10-20"}))
-    for flag, code in (("WEEK", 1), ("MONTH", 1)):
-        cases.append(("NIFTY", {"exchangeSegment": "NSE_FNO", "interval": "5", "securityId": 13,
-                                "instrument": "OPTIDX", "expiryFlag": flag, "expiryCode": code,
-                                "strike": "ATM", "drvOptionType": "CALL", "requiredData": FIELDS,
-                                "fromDate": "2026-10-01", "toDate": "2026-10-20"}))
+    base = {"exchangeSegment": "NSE_FNO", "strike": "ATM", "drvOptionType": "CALL",
+            "expiryFlag": "MONTH", "expiryCode": 1}
+    full = ["open", "high", "low", "close", "volume", "iv", "oi", "spot"]
+    for sym, sid, inst, iv, fr, to, req in [
+        ("NIFTY", 13, "OPTIDX", "1", "2021-08-01", "2021-09-01", full),
+        ("NIFTY", 13, "OPTIDX", "5", "2025-10-01", "2025-10-31", full),
+        ("NIFTY", 13, "OPTIDX", "5", "2026-10-01", "2026-10-31", full),
+        ("NIFTY", 13, "OPTIDX", "5", "2026-11-01", "2026-11-20", full),
+        ("NIFTY", 13, "OPTIDX", "5", "2025-10-01", "2025-10-31", ["close", "iv", "oi", "spot"]),
+        ("RELIANCE", 2885, "OPTSTK", "5", "2025-10-01", "2025-10-31", full),
+        ("RELIANCE", 2885, "OPTSTK", "15", "2024-01-01", "2024-01-31", full),
+        ("RELIANCE", 2885, "OPTSTK", "5", "2026-10-01", "2026-10-31", full),
+        ("SBIN", 3045, "OPTSTK", "5", "2026-06-01", "2026-06-30", full),
+    ]:
+        cases.append((sym, dict(base, securityId=sid, instrument=inst, interval=iv,
+                                requiredData=req, fromDate=fr, toDate=to)))
     worked = 0
     for sym, body in cases:
-        short = {k: body[k] for k in ("securityId", "expiryFlag", "expiryCode", "interval")}
+        short = {k: body[k] for k in ("securityId", "interval", "fromDate", "toDate")}
         try:
             data = dh._call("POST", "/charts/rollingoption", body, retries=2)
             print("PROBE OK", sym, json.dumps(short), json.dumps(summary(data), default=str)[:1500], flush=True)
             worked += 1
-            if worked >= 4:
-                break
         except DhanError as exc:
             print("PROBE FAIL", sym, json.dumps(short), str(exc)[:200], flush=True)
     print("PROBE DONE worked=%d" % worked, flush=True)
