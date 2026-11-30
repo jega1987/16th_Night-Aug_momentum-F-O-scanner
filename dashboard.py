@@ -417,6 +417,40 @@ async def api_kill(on: bool = Query(...), request: Request = None, _=Depends(req
     return {"ok": True, "kill_switch": on}
 
 
+@app.get("/api/filters")
+async def api_filters(_=Depends(require_token)):
+    """Hard-filter switches per track (filter_toggles)."""
+    import filter_toggles
+    v = filter_toggles.view()
+    v["editable"] = bool(cfg.FILTER_ADMIN_PIN)
+    return v
+
+
+@app.post("/api/filters")
+async def api_filters_set(track: str = Query(...), name: str = Query(...),
+                          on: Optional[str] = Query(default=None), request: Request = None,
+                          _=Depends(require_token)):
+    """Flip one switch (on=true/false), reset it (on=default) or reset a track (name=*).
+    Needs the X-Filter-Pin header to match FILTER_ADMIN_PIN."""
+    import hmac
+    import filter_toggles
+    if not cfg.FILTER_ADMIN_PIN:
+        raise HTTPException(status_code=403, detail="Switches are view-only: set FILTER_ADMIN_PIN on the web service")
+    pin = (request.headers.get("x-filter-pin") if request else "") or ""
+    if not hmac.compare_digest(pin, cfg.FILTER_ADMIN_PIN):
+        raise HTTPException(status_code=401, detail="Wrong PIN")
+    value = None if on in (None, "", "default") else on.lower() in ("1", "true", "on", "yes")
+    try:
+        ok = filter_toggles.set_toggle(track, name, value, who="dashboard")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not ok:
+        raise HTTPException(status_code=503, detail="Redis unavailable - switch not changed")
+    v = filter_toggles.view()
+    v["editable"] = True
+    return v
+
+
 @app.get("/api/stats")
 async def api_stats(tf: str = Query(default=None), _=Depends(require_token)):
     return engine.daily_stats(tf if tf in ("5m", "15m", ONE_HOUR_TF) else cfg.TIMEFRAME)

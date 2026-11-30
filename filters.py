@@ -245,12 +245,16 @@ class FilterEngine:
             sum(res.scores.get(k, 0.0) * w for k, w in weights.items())
             / (sum(weights.values()) or 1.0), 3)
 
-        hard_fails = [k for k in cfg.HARD_FAIL_FACTORS if res.scores.get(k, 0.0) < 1.0]
+        # Dashboard switches (filter_toggles): a hard filter switched off is
+        # still scored, it just no longer blocks the signal.
+        skip = getattr(cfg, "HARD_FAIL_SKIP", None) or []
+        hard_fails = [k for k in cfg.HARD_FAIL_FACTORS
+                      if res.scores.get(k, 0.0) < 1.0 and k not in skip]
         if hard_fails:
             res.reason = "Failed: " + ", ".join(hard_fails)
             return res
 
-        if composite < min_composite:
+        if composite < min_composite and not getattr(cfg, "SKIP_MIN_COMPOSITE", False):
             res.reason = f"Composite {composite:.2f} < {min_composite:.2f}"
             return res
 
