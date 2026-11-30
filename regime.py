@@ -135,16 +135,18 @@ class RegimeGate:
     # ------------------------------------------------------------------ #
     async def check(self, symbol: str, direction: str, one_hour: bool) -> Optional[str]:
         """Rejection reason, or None when the trade may go ahead."""
-        if not cfg.REGIME_FILTERS:
-            return None
-        vmin = cfg.VIX_PCT_MIN_1H if one_hour else cfg.VIX_PCT_MIN_15M
-        if vmin and vmin > 0:
+        # Dashboard switches (filter_toggles) decide on/off; config gives the
+        # level, with 25 / 60 when a switch turns on a gate config has at 0.
+        import filter_toggles
+        sw = filter_toggles.state("1h" if one_hour else "15m")
+        vmin = (cfg.VIX_PCT_MIN_1H if one_hour else cfg.VIX_PCT_MIN_15M) or 25.0
+        if sw["vix"]:
             p = await self.vix()
             if p is not None and p < vmin:
                 return (f"VIX regime: INDIA VIX {self._vix_level:.2f} is at the {p:.0f}th "
                         f"percentile of 120 sessions (< {vmin:.0f}) - quiet market")
-        days = cfg.TREND_DAYS_1H if one_hour else cfg.TREND_DAYS_15M
-        if days and days > 0:
+        days = (cfg.TREND_DAYS_1H if one_hour else cfg.TREND_DAYS_15M) or 60
+        if sw["trend60"]:
             d = await self._closes(symbol, days + 15)
             r = trend_return(d["close"], days) if d is not None else None
             if r is None:

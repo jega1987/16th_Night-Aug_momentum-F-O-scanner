@@ -46,6 +46,7 @@ def one_hour_rules():
         for k, v in saved.items():
             setattr(cfg, k, v)
 import watch
+import filter_toggles
 from database import IndexSnapshot, OISnapshot, ScanLog, Signal, session_scope
 from feed_base import MarketFeed
 from feed_ws import _floor_to_bar
@@ -414,12 +415,13 @@ class IndexScanner:
         if one_hour:
             # One Hour rules (see one_hour_rules). Synchronous, so the
             # overrides cannot leak into another coroutine.
-            with one_hour_rules():
+            with one_hour_rules(), filter_toggles.applied(True):
                 result = self.filters.apply_all(df, htf=htf, oi=oi, symbol=symbol,
                                                 sqz_df=sqz_df, vol_baseline=vol_baseline)
         else:
-            result = self.filters.apply_all(df, htf=htf, oi=oi, symbol=symbol,
-                                            sqz_df=sqz_df, vol_baseline=vol_baseline)
+            with filter_toggles.applied(False):
+                result = self.filters.apply_all(df, htf=htf, oi=oi, symbol=symbol,
+                                                sqz_df=sqz_df, vol_baseline=vol_baseline)
 
         self._log_scan(symbol, label, result.meta,
                        passed=result.passed,

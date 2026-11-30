@@ -512,6 +512,9 @@ class StrategyConfig:
     WORKER_AUTO_STOP: bool = _bool("WORKER_AUTO_STOP", False)
     WORKER_STOP_TIME: str = os.getenv("WORKER_STOP_TIME", "18:00")
     DASHBOARD_TOKEN: str = os.getenv("DASHBOARD_TOKEN", "")             # blank = no auth
+    # PIN needed to flip the hard-filter switches on the dashboard (30 Nov 2026).
+    # Blank = switches are view-only. Set it on the Railway web service.
+    FILTER_ADMIN_PIN: str = os.getenv("FILTER_ADMIN_PIN", "")
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO").upper()
 
     # ---------- Nifty/BNF fixed points bot (second dashboard tab) ----------
