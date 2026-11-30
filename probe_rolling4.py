@@ -8,20 +8,23 @@ base = {"exchangeSegment": "NSE_FNO", "securityId": 13, "instrument": "OPTIDX", 
         "expiryCode": 1, "strike": "ATM", "drvOptionType": "CALL",
         "requiredData": ["open", "high", "low", "close", "volume"], "fromDate": "2025-01-01",
         "toDate": "2025-01-02", "interval": "1"}
+FULL = ["open", "high", "low", "close", "volume", "iv", "oi", "spot", "strike"]
 variants = [
     ("base", {}),
-    ("int interval", {"interval": 1}),
-    ("str sid", {"securityId": "13"}),
-    ("dt with time", {"fromDate": "2025-01-01 09:15:00", "toDate": "2025-01-01 15:30:00"}),
-    ("MONTH", {"expiryFlag": "MONTH"}),
-    ("code2", {"expiryCode": 2}),
-    ("drv CE", {"drvOptionType": "CE"}),
-    ("strike ATM+1", {"strike": "ATM+1"}),
-    ("no volume", {"requiredData": ["open", "high", "low", "close"]}),
-    ("IDX seg", {"exchangeSegment": "IDX_I"}),
-    ("BANKNIFTY", {"securityId": 25, "expiryFlag": "MONTH"}),
-    ("2023", {"fromDate": "2023-06-01", "toDate": "2023-06-10"}),
-    ("RELIANCE", {"securityId": 2885, "instrument": "OPTSTK", "expiryFlag": "MONTH", "fromDate": "2025-06-02", "toDate": "2025-06-10"}),
+    ("iv+oi 1d", {"requiredData": FULL}),
+    ("iv only", {"requiredData": ["close", "iv"]}),
+    ("oi only", {"requiredData": ["close", "oi"]}),
+    ("5m 1d", {"interval": "5"}),
+    ("5m 5d", {"interval": "5", "toDate": "2025-01-06"}),
+    ("5m 10d", {"interval": "5", "toDate": "2025-01-11"}),
+    ("5m 30d", {"interval": "5", "toDate": "2025-01-31"}),
+    ("5m 2025-10 1d", {"interval": "5", "fromDate": "2025-10-06", "toDate": "2025-10-07"}),
+    ("5m 2026-10 1d", {"interval": "5", "fromDate": "2026-10-06", "toDate": "2026-10-07"}),
+    ("2024-06 1d", {"fromDate": "2024-06-03", "toDate": "2024-06-04"}),
+    ("RELIANCE 1d", {"securityId": 2885, "instrument": "OPTSTK", "expiryFlag": "MONTH", "fromDate": "2025-06-02", "toDate": "2025-06-03"}),
+    ("RELIANCE 1d full", {"securityId": 2885, "instrument": "OPTSTK", "expiryFlag": "MONTH", "fromDate": "2025-06-02", "toDate": "2025-06-03", "requiredData": FULL, "interval": "5"}),
+    ("RELIANCE 2026-10 5m", {"securityId": 2885, "instrument": "OPTSTK", "expiryFlag": "MONTH", "fromDate": "2026-10-06", "toDate": "2026-10-07", "requiredData": FULL, "interval": "5"}),
+    ("SBIN 2026-06 5m 10d", {"securityId": 3045, "instrument": "OPTSTK", "expiryFlag": "MONTH", "fromDate": "2026-06-01", "toDate": "2026-06-11", "requiredData": FULL, "interval": "5"}),
 ]
 for name, ch in variants:
     body = dict(base, **ch)
@@ -30,7 +33,8 @@ for name, ch in variants:
         dd = (d or {}).get("data") or {}
         ce = dd.get("ce") if isinstance(dd, dict) else None
         n = len((ce or {}).get("timestamp") or []) if isinstance(ce, dict) else None
-        print("PROBE4 OK", name, "rows", n, json.dumps(d, default=str)[:300], flush=True)
+        smp = {k: (v[:2] if isinstance(v, list) else v) for k, v in (ce or {}).items()} if isinstance(ce, dict) else None
+        print("PROBE4 OK", name, "rows", n, json.dumps(smp, default=str)[:600], flush=True)
     except DhanError as e:
         print("PROBE4 FAIL", name, e.code, str(e)[:160], flush=True)
 print("PROBE4 DONE", flush=True)
