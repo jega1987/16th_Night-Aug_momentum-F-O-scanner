@@ -1,5 +1,5 @@
 {#- One tab bar for every page, including /fixed (rendered by fixed_points.py).
-    Needs: tab ('live' | 'pnl' | 'perf' | 'watch' | 'fixed'), token, fixed_points_on.
+    Needs: tab ('live' | 'pnl' | 'perf' | 'watch' | 'ctrl' | 'fixed'), token, fixed_points_on.
     Each tab has its own colour; the open tab is filled and the bar's underline takes its colour.
     On the right: the broker feed behind the open tab (Kite for the scanner tabs, 5paisa for Fixed Points). -#}
 {% set _tq = ('?token=' ~ (token|urlencode)) if token else '' %}
@@ -7,7 +7,7 @@
   .tabbar{display:flex; align-items:flex-end; gap:10px; margin:-6px 0 12px;
           border-bottom:2px solid var(--tc,#2b3540)}
   .tabbar.on-live{--tc:#6aa8ff} .tabbar.on-pnl{--tc:#2ec4b6} .tabbar.on-perf{--tc:#a78bfa}
-  .tabbar.on-watch{--tc:#e0a53c} .tabbar.on-fixed{--tc:#f472b6}
+  .tabbar.on-watch{--tc:#e0a53c} .tabbar.on-fixed{--tc:#f472b6} .tabbar.on-ctrl{--tc:#3fcf8e}
   .tabs{display:flex; gap:4px; align-items:flex-end; flex:1; min-width:0; overflow-x:auto; scrollbar-width:none}
   .tabs::-webkit-scrollbar{display:none}
   .tabs .tab{flex:0 0 auto; font:inherit; font-size:10.5px; letter-spacing:.08em; text-transform:uppercase;
@@ -17,7 +17,7 @@
   .tabs .tab:hover{background:color-mix(in srgb,var(--c) 18%,transparent)}
   .tabs .tab:focus-visible{outline:2px solid var(--c); outline-offset:1px}
   .tabs .tab.on{background:var(--c); border-color:var(--c); color:#0d1117; font-weight:600}
-  .t-live{--c:#6aa8ff} .t-pnl{--c:#2ec4b6} .t-perf{--c:#a78bfa} .t-watch{--c:#e0a53c} .t-fixed{--c:#f472b6}
+  .t-live{--c:#6aa8ff} .t-pnl{--c:#2ec4b6} .t-perf{--c:#a78bfa} .t-watch{--c:#e0a53c} .t-fixed{--c:#f472b6} .t-ctrl{--c:#3fcf8e}
   .feedpill{flex:0 0 auto; display:inline-flex; align-items:center; gap:6px; margin-bottom:4px;
         font-size:10px; letter-spacing:.1em; text-transform:uppercase; white-space:nowrap; color:var(--muted);
         border:1px solid var(--rule); border-radius:2px; padding:3px 8px}
@@ -42,6 +42,7 @@
     <a class="tab t-pnl{% if tab == 'pnl' %} on{% endif %}" href="/pnl{{ _tq }}"{% if tab == 'pnl' %} aria-current="page"{% endif %}>Signals &amp; P&amp;L</a>
     <a class="tab t-perf{% if tab == 'perf' %} on{% endif %}" href="/performance{{ _tq }}"{% if tab == 'perf' %} aria-current="page"{% endif %}>Analysis</a>
     <a class="tab t-watch{% if tab == 'watch' %} on{% endif %}" href="/watch{{ _tq }}"{% if tab == 'watch' %} aria-current="page"{% endif %}>Watch (Box)</a>
+    <a class="tab t-ctrl{% if tab == 'ctrl' %} on{% endif %}" href="/controls{{ _tq }}"{% if tab == 'ctrl' %} aria-current="page"{% endif %}>Controls</a>
     {% if fixed_points_on %}<a class="tab t-fixed{% if tab == 'fixed' %} on{% endif %}" href="/fixed{{ _tq }}"{% if tab == 'fixed' %} aria-current="page"{% endif %} title="Nifty / Bank Nifty fixed points bot (other Railway project)">Nifty/BNF Fixed Points</a>{% endif %}
   </nav>
   <span class="feedpill" id="feedPill" role="status" title="Broker feed for this tab">

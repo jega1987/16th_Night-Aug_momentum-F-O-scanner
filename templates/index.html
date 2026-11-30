@@ -63,26 +63,6 @@
 
   /* ---------- tables ---------- */
   section{margin-bottom:22px}
-  /* ---------- hard-filter switches ---------- */
-  details.hf{background:var(--panel); border:1px solid var(--rule); border-radius:3px; margin-bottom:18px}
-  details.hf>summary{cursor:pointer; list-style:none; padding:9px 14px; display:flex; flex-wrap:wrap; gap:10px; align-items:baseline}
-  details.hf>summary::-webkit-details-marker{display:none}
-  .hf-body{border-top:1px solid var(--rule); padding:10px 14px 12px}
-  .hf-cols{display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:14px}
-  .hf-row{display:flex; align-items:center; gap:10px; padding:6px 0; border-bottom:1px dashed var(--rule)}
-  .hf-row:last-child{border-bottom:0}
-  .hf-row .nm{flex:1; min-width:0}
-  .hf-row .nm small{display:block; color:var(--faint); font-size:10.5px; line-height:1.35}
-  .hf-row.changed .nm b{color:var(--hold)}
-  .sw{position:relative; width:40px; height:22px; flex:none; border-radius:11px; border:1px solid var(--rule);
-      background:var(--panel-2); cursor:pointer; padding:0; transition:background .15s}
-  .sw::after{content:""; position:absolute; top:2px; left:2px; width:16px; height:16px; border-radius:50%;
-      background:var(--muted); transition:transform .15s, background .15s}
-  .sw[aria-checked="true"]{background:color-mix(in srgb,var(--long) 30%,var(--panel-2)); border-color:var(--long)}
-  .sw[aria-checked="true"]::after{transform:translateX(18px); background:var(--long)}
-  .sw:disabled{opacity:.45; cursor:not-allowed}
-  .sw:focus-visible{outline:2px solid var(--cool); outline-offset:2px}
-  .hf-note{color:var(--muted); font-size:11px; margin-top:8px}
   .shead{display:flex; flex-wrap:wrap; align-items:baseline; gap:10px; margin-bottom:8px}
   table{width:100%; border-collapse:collapse; font-size:12px}
   th{font-size:10px; letter-spacing:.12em; text-transform:uppercase; color:var(--faint);
@@ -265,14 +245,6 @@
 </div>
 
 
-<details class="hf" id="hardfilters">
-  <summary><span class="lbl">hard filters</span><span class="pill" id="hfPill">loading…</span>
-    <span class="spacer"></span><span class="lbl">tap to show the switches</span></summary>
-  <div class="hf-body">
-    <div class="hf-cols" id="hfCols"></div>
-    <div class="hf-note" id="hfNote"></div>
-  </div>
-</details>
 <section>
   <div class="shead"><span class="lbl">signals</span><span class="lbl">tap a row for the factor breakdown</span></div>
   {% if recent_signals %}
@@ -427,8 +399,7 @@
   const logPanel = document.getElementById('logPanel');
   function refreshExpanded() {
     expanded = !!document.querySelector('tr.factors:not([hidden])') ||
-               !!(logPanel && !logPanel.hidden) ||
-               !!document.querySelector('#hardfilters[open]');
+               !!(logPanel && !logPanel.hidden);
   }
   refreshExpanded();   // a symbol filter opens the panel on page load too
 
@@ -502,72 +473,6 @@
       .then(function(r){ if(!r.ok) throw new Error(r.status); location.reload(); })
       .catch(function(e){ alert('Kill switch not changed: '+e.message); });
   });
-})();
-</script>
-<script>
-// Hard-filter switches (30 Nov 2026): GET/POST /api/filters. Flipping one needs the PIN.
-(function(){
-  var box=document.getElementById('hardfilters'); if(!box) return;
-  var cols=document.getElementById('hfCols'), pill=document.getElementById('hfPill'), note=document.getElementById('hfNote');
-  var t=new URLSearchParams(location.search).get('token'), tq=t?('token='+encodeURIComponent(t)):'';
-  var NAMES={'15m':'15 Min scanner','1h':'One Hour track'};
-  function esc(v){return String(v==null?'':v).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
-  function getPin(){try{return sessionStorage.getItem('filterPin')||'';}catch(e){return '';}}
-  function setPin(p){try{if(p)sessionStorage.setItem('filterPin',p);else sessionStorage.removeItem('filterPin');}catch(e){}}
-  try{ if(sessionStorage.getItem('hfOpen')==='1') box.open=true; }catch(e){}
-  box.addEventListener('toggle',function(){ try{sessionStorage.setItem('hfOpen',box.open?'1':'0');}catch(e){} });
-  function draw(v){
-    var html='';
-    ['15m','1h'].forEach(function(tr){
-      html+='<div><div class="lbl" style="margin-bottom:4px">'+NAMES[tr]+'</div>';
-      (v.tracks[tr]||[]).forEach(function(f){
-        html+='<div class="hf-row'+(f.changed?' changed':'')+'"><div class="nm"><b>'+esc(f.label)+'</b>'+
-          (f.changed?' <span class="pill warn">changed · default '+(f.default?'on':'off')+'</span>':'')+
-          '<small>'+esc(f.help)+'</small></div>'+
-          '<button class="sw" role="switch" aria-checked="'+(f.on?'true':'false')+'" aria-label="'+esc(NAMES[tr]+' '+f.label)+'"'+
-          ' data-track="'+tr+'" data-key="'+esc(f.key)+'"'+(v.editable&&v.redis?'':' disabled')+'></button></div>';
-      });
-      html+='</div>';
-    });
-    cols.innerHTML=html;
-    pill.textContent=v.changed?(v.changed+' changed from default'):'all at default';
-    pill.className='pill '+(v.changed?'warn':'live');
-    var n=[];
-    if(!v.redis) n.push('Redis is not reachable - switches cannot be read or changed.');
-    else if(!v.editable) n.push('View only: set FILTER_ADMIN_PIN on the Railway web service to allow changes.');
-    else n.push('Changes apply to the next scan (within a few seconds). A PIN is asked once per browser session.');
-    if(v.at) n.push('Last change '+esc(v.at.replace('T',' '))+' by '+esc(v.by||'dashboard')+'.');
-    if(v.changed && v.editable) n.push('<button class="btn" id="hfReset" style="margin-left:6px">Reset all to default</button>');
-    note.innerHTML=n.join(' ');
-    var rb=document.getElementById('hfReset');
-    if(rb) rb.addEventListener('click',function(){
-      if(!confirm('Put every switch on both tracks back to its default?')) return;
-      send('15m','*',null).then(function(){return send('1h','*',null);});
-    });
-  }
-  function load(){
-    fetch('/api/filters'+(tq?'?'+tq:''),{cache:'no-store'})
-      .then(function(r){return r.json().then(function(d){if(!r.ok) throw new Error(d.detail||r.status); return d;});})
-      .then(draw).catch(function(e){pill.textContent='not available'; pill.className='pill off'; note.textContent=String(e.message||e);});
-  }
-  function send(track,key,on){
-    var pin=getPin();
-    if(!pin){ pin=prompt('PIN to change the filter switches:')||''; if(!pin) return Promise.resolve(); }
-    var q='track='+encodeURIComponent(track)+'&name='+encodeURIComponent(key)+'&on='+(on===null?'default':on)+(tq?'&'+tq:'');
-    return fetch('/api/filters?'+q,{method:'POST',headers:{'X-Filter-Pin':pin}})
-      .then(function(r){return r.json().then(function(d){
-        if(r.status===401){ setPin(''); throw new Error('Wrong PIN'); }
-        if(!r.ok) throw new Error(d.detail||r.status); setPin(pin); return d;});})
-      .then(draw).catch(function(e){alert('Switch not changed: '+(e.message||e)); load();});
-  }
-  cols.addEventListener('click',function(ev){
-    var b=ev.target.closest('.sw'); if(!b||b.disabled) return;
-    var on=b.getAttribute('aria-checked')!=='true';
-    var label=b.getAttribute('aria-label');
-    if(!on && !confirm('Turn OFF '+label+'?\nSignals will no longer be blocked by this filter.')) return;
-    send(b.dataset.track,b.dataset.key,on);
-  });
-  load();
 })();
 </script>
 </body>
