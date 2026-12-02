@@ -505,6 +505,12 @@ class SymbolBacktest:
         cfg = self.cfg
         want = 1 if t["direction"] == "LONG" else -1
         close_ts = self.bar_close[i]
+        # 2 Dec: later first-signal time, for both tracks (One Hour has no time rules).
+        mst = getattr(cfg, "BT_MIN_SIGNAL_TIME", None)
+        if mst:
+            from clock import _parse_time
+        if mst and pd.Timestamp(close_ts).time() < _parse_time(mst, time(9, 20)):
+            return "before BT_MIN_SIGNAL_TIME"
         if MARKET is not None:
             m = MARKET.at(close_ts)
             t["mkt_trend"], t["mkt_adx"], t["mkt_day"] = m["trend"], round(m["adx"], 1), m["day"]
@@ -1070,6 +1076,42 @@ PRESETS = {
                            RSI_EXHAUSTION_FILTER=False, BT_THRUST=True)),
         ("1h-vix25", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
                           RSI_EXHAUSTION_FILTER=False, BT_VIX_PCT_MIN=25.0)),
+    ],
+    # 2 Dec (user): stop-loss width, first-signal time and gap opens, on the LIVE
+    # settings (15m VIX25 + 60-day trend, One Hour VIX25, same-day close if no T1).
+    "slstart": [
+        ("15m-live", dict({"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60, "BT_EXIT_SAMEDAY_NO_T1": True})),
+        ("15m-from0930", dict({"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60, "BT_EXIT_SAMEDAY_NO_T1": True}, BT_MIN_SIGNAL_TIME="09:30")),
+        ("15m-from0945", dict({"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60, "BT_EXIT_SAMEDAY_NO_T1": True}, BT_MIN_SIGNAL_TIME="09:45")),
+        ("15m-from1000", dict({"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60, "BT_EXIT_SAMEDAY_NO_T1": True}, BT_MIN_SIGNAL_TIME="10:00")),
+        ("15m-gap-wait1", dict({"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60, "BT_EXIT_SAMEDAY_NO_T1": True}, GAP_MODE="wait1")),
+        ("15m-gap-first", dict({"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60, "BT_EXIT_SAMEDAY_NO_T1": True}, GAP_MODE="first")),
+        ("15m-sl1.0", dict({"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60, "BT_EXIT_SAMEDAY_NO_T1": True}, POS_SL_ATR_MULT=1.0)),
+        ("15m-sl2.0", dict({"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60, "BT_EXIT_SAMEDAY_NO_T1": True}, POS_SL_ATR_MULT=2.0)),
+        ("15m-sl2.5", dict({"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60, "BT_EXIT_SAMEDAY_NO_T1": True}, POS_SL_ATR_MULT=2.5)),
+        ("1h-live", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                         RSI_EXHAUSTION_FILTER=False, BT_VIX_PCT_MIN=25.0, BT_EXIT_SAMEDAY_NO_T1=True)),
+        ("1h-from0945", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                             RSI_EXHAUSTION_FILTER=False, BT_VIX_PCT_MIN=25.0, BT_EXIT_SAMEDAY_NO_T1=True,
+                             BT_MIN_SIGNAL_TIME="09:45")),
+        ("1h-from1015", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                             RSI_EXHAUSTION_FILTER=False, BT_VIX_PCT_MIN=25.0, BT_EXIT_SAMEDAY_NO_T1=True,
+                             BT_MIN_SIGNAL_TIME="10:15")),
+        ("1h-gap-wait1", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                              RSI_EXHAUSTION_FILTER=False, BT_VIX_PCT_MIN=25.0, BT_EXIT_SAMEDAY_NO_T1=True,
+                              GAP_MODE="wait1")),
+        ("1h-gap-first", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                              RSI_EXHAUSTION_FILTER=False, BT_VIX_PCT_MIN=25.0, BT_EXIT_SAMEDAY_NO_T1=True,
+                              GAP_MODE="first")),
+        ("1h-sl1.0", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                          RSI_EXHAUSTION_FILTER=False, BT_VIX_PCT_MIN=25.0, BT_EXIT_SAMEDAY_NO_T1=True,
+                          POS_SL_ATR_MULT=1.0)),
+        ("1h-sl2.0", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                          RSI_EXHAUSTION_FILTER=False, BT_VIX_PCT_MIN=25.0, BT_EXIT_SAMEDAY_NO_T1=True,
+                          POS_SL_ATR_MULT=2.0)),
+        ("1h-sl2.5", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
+                          RSI_EXHAUSTION_FILTER=False, BT_VIX_PCT_MIN=25.0, BT_EXIT_SAMEDAY_NO_T1=True,
+                          POS_SL_ATR_MULT=2.5)),
     ],
     # 29 Nov: combine the VIX filter with the best other filters + cut-off sensitivity.
     "vixcombo": [
