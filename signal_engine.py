@@ -316,8 +316,25 @@ class SignalEngine:
         return s.get("timeframe") != ONE_HOUR_TF or cfg.ONEHOUR_TELEGRAM
 
     @staticmethod
+    def _trend_after_entry(s: Dict, trend: Optional[tuple]) -> Optional[tuple]:
+        """
+        (line, direction) only once an exit-timeframe bar has COMPLETED after the
+        position opened - the backtest rule. Before that only the stop-loss and
+        targets manage the trade, so a trend that was already against the entry
+        no longer closes it within seconds (JUBLFOOD / BDL, 2 Dec 2026).
+        """
+        if not trend:
+            return None
+        if len(trend) < 3:
+            return trend[:2]
+        opened = s.get("timestamp")
+        if opened is not None and trend[2] is not None and trend[2] <= pd.Timestamp(opened).to_pydatetime():
+            return None
+        return trend[0], trend[1]
+
+    @staticmethod
     async def _one_hour_trend(feed, symbol: str) -> Optional[tuple]:
-        """(line, direction) of the Supertrend on completed 1-hour futures bars."""
+        """(line, direction, completed_at) of the Supertrend on completed 1-hour futures bars."""
         from indicators import bar_done_times
         df = await feed.get_historical(symbol, cfg.ONEHOUR_TRAIL_TF, max(60, cfg.ST_PERIOD * 6),
                                        use_futures=True)
@@ -329,7 +346,8 @@ class SignalEngine:
         if len(df) < cfg.ST_PERIOD + 2:
             return None
         line, direction = supertrend(df, cfg.ST_PERIOD, cfg.ST_MULT)
-        return float(line.iloc[-1]), int(direction.iloc[-1])
+        done = bar_done_times(df)
+        return float(line.iloc[-1]), int(direction.iloc[-1]), pd.Timestamp(done[-1]).to_pydatetime()
 
     # ------------------------------------------------------------------ #
     @staticmethod
@@ -619,8 +637,19 @@ class SignalEngine:
                                                use_futures=True)
                 self._stock_px[symbol] = float(df["close"].iloc[-1])
                 if cfg.USE_SUPERTREND_EXIT:
-                    line, direction = supertrend(df, cfg.ST_PERIOD, cfg.ST_MULT)
-                    self._trends[symbol] = (float(line.iloc[-1]), int(direction.iloc[-1]))
+                    # Completed bars only, with the bar's completion time: the
+                    # flip exit acts at bar completions after entry, as in the
+                    # backtest (fix 2 Dec 2026 - trades were closed seconds after
+                    # entry when the trend was already against them).
+                    from indicators import bar_done_times
+                    d2 = df.reset_index(drop=True)
+                    done = bar_done_times(d2)
+                    keep = done <= np.datetime64(now_naive())
+                    d2, done = d2[keep].reset_index(drop=True), done[keep]
+                    if len(d2) >= cfg.ST_PERIOD + 2:
+                        line, direction = supertrend(d2, cfg.ST_PERIOD, cfg.ST_MULT)
+                        self._trends[symbol] = (float(line.iloc[-1]), int(direction.iloc[-1]),
+                                                pd.Timestamp(done[-1]).to_pydatetime())
             except Exception as exc:
                 logger.warning("[Engine] Cannot price %s this cycle: %s", symbol, exc)
 
@@ -722,7 +751,7 @@ class SignalEngine:
             reason = self._positional_exit_reason(s)
         elif MarketClock.should_square_off():
             reason = "Closed at the intraday square-off"
-        trend = (self._trends_1h if one_hour else self._trends).get(s["symbol"])
+        trend = self._trend_after_entry(s, (self._trends_1h if one_hour else self._trends).get(s["symbol"]))
         stock_px = self._stock_px.get(s["symbol"])
         tok = s.get("opt_token") or s.get("_q_key")
         q = self._opt_q.get(tok) if tok else None
