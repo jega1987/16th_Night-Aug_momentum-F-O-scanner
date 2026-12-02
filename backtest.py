@@ -320,7 +320,12 @@ class SymbolBacktest:
                 getattr(c, "BOX_MAX_WIDTH_ATR", None), getattr(c, "BOX_ATR_BARS", None),
                 c.BREAKOUT_MODE, c.COIL_MEMORY_BARS, c.BREAKOUT_VALID_BARS,
                 getattr(c, "BT_SQZ_TF", "15m"), getattr(c, "ONE_BREAK_PER_COIL", False),
-                getattr(c, "FIRST_BREAK_FULL_MEMORY", False), getattr(c, "GAP_MODE", "reject"))
+                getattr(c, "FIRST_BREAK_FULL_MEMORY", False), getattr(c, "GAP_MODE", "reject"),
+                # stop placement is computed inside the cached evaluation, so every
+                # setting it reads must be part of the key (2 Dec: SL-width variants
+                # silently reused the default stops)
+                c.POS_SL_ATR_MULT, getattr(c, "POS_SL_ATR_TIMEFRAME", "60m"), c.SL_RANGE_FRACTION,
+                c.SL_HTF_ATR_MULT, getattr(c, "ATR_SL_MULT", None), getattr(c, "EQ_ATR_SL_MULT", None))
 
     def _evaluate(self, i: int) -> Optional[Dict]:
         key = (i, self._filter_signature())
@@ -1076,6 +1081,17 @@ PRESETS = {
                            RSI_EXHAUSTION_FILTER=False, BT_THRUST=True)),
         ("1h-vix25", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
                           RSI_EXHAUSTION_FILTER=False, BT_VIX_PCT_MIN=25.0)),
+    ],
+    # 2 Dec rerun: stop width only (cache key fixed).
+    "slwidth": [
+        ("15m-live", dict({"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60, "BT_EXIT_SAMEDAY_NO_T1": True})),
+        ("15m-sl1.0", dict({"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60, "BT_EXIT_SAMEDAY_NO_T1": True}, POS_SL_ATR_MULT=1.0)),
+        ("15m-sl2.0", dict({"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60, "BT_EXIT_SAMEDAY_NO_T1": True}, POS_SL_ATR_MULT=2.0)),
+        ("15m-sl2.5", dict({"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60, "BT_EXIT_SAMEDAY_NO_T1": True}, POS_SL_ATR_MULT=2.5)),
+        ("1h-live", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True, RSI_EXHAUSTION_FILTER=False, BT_VIX_PCT_MIN=25.0, BT_EXIT_SAMEDAY_NO_T1=True)),
+        ("1h-sl1.0", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True, RSI_EXHAUSTION_FILTER=False, BT_VIX_PCT_MIN=25.0, BT_EXIT_SAMEDAY_NO_T1=True, POS_SL_ATR_MULT=1.0)),
+        ("1h-sl2.0", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True, RSI_EXHAUSTION_FILTER=False, BT_VIX_PCT_MIN=25.0, BT_EXIT_SAMEDAY_NO_T1=True, POS_SL_ATR_MULT=2.0)),
+        ("1h-sl2.5", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True, RSI_EXHAUSTION_FILTER=False, BT_VIX_PCT_MIN=25.0, BT_EXIT_SAMEDAY_NO_T1=True, POS_SL_ATR_MULT=2.5)),
     ],
     # 2 Dec (user): stop-loss width, first-signal time and gap opens, on the LIVE
     # settings (15m VIX25 + 60-day trend, One Hour VIX25, same-day close if no T1).
