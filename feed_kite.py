@@ -562,15 +562,23 @@ class KiteFeed(MarketFeed):
         row = self._option_contract(symbol, expiry, strike, opt_type)
         return int(row["instrument_token"]) if row else None
 
-    def track_positions(self, option_tokens: List[int], symbols: List[str]) -> None:
-        """Keep these streamed (and pinned against the signal-cap unsubscribe)."""
+    def track_positions(self, option_tokens: List[int], symbols: List[str],
+                        futures_symbols=None) -> None:
+        """Keep these streamed (and pinned against the signal-cap unsubscribe).
+        Each position's underlying is streamed on the series it was entered on:
+        futures for trades opened before SIGNAL_SPOT_FROM (futures_symbols),
+        otherwise the SIGNAL_SOURCE series."""
         self._tracked_options = sorted({int(t) for t in option_tokens if t})
         self._tracked_symbols = sorted(set(symbols))
+        if futures_symbols is not None:
+            self._tracked_fut = set(futures_symbols)
+        fut_syms = getattr(self, "_tracked_fut", set())
         if self.stream:
             fut = {}
             for sym in self._tracked_symbols:
                 try:
-                    fut[sym] = int(self._instrument(sym, True)["instrument_token"])
+                    use_f = cfg.signal_use_futures or sym in fut_syms
+                    fut[sym] = int(self._instrument(sym, use_f)["instrument_token"])
                 except KeyError:
                     pass
             self.stream.track(self._tracked_options, fut, self.tick_listener)
@@ -647,12 +655,25 @@ class KiteFeed(MarketFeed):
             logger.error("[WS] kiteconnect is not installed")
             return False
 
+        # Bars are built from the SIGNAL_SOURCE series (spot since 3 Dec 2026,
+        # like the backtest). On spot, the futures are still streamed - for
+        # their OI only (cash has none; the OI check reads it).
+        fut = cfg.signal_use_futures
         token_map: Dict[str, int] = {}
+        oi_map: Dict[str, int] = {}
         for symbol in symbols:
             try:
-                token_map[symbol] = int(self._instrument(symbol, True)["instrument_token"])
+                token_map[symbol] = int(self._instrument(symbol, fut)["instrument_token"])
             except KeyError:
                 logger.warning("[WS] No instrument for %s - not streamed", symbol)
+                continue
+            if not fut and symbol not in INDEX_LOOKUP:
+                try:
+                    ft = int(self._instrument(symbol, True)["instrument_token"])
+                    if ft != token_map[symbol]:
+                        oi_map[symbol] = ft
+                except KeyError:
+                    pass
 
         if not token_map:
             logger.error("[WS] Nothing to subscribe to")
@@ -666,13 +687,14 @@ class KiteFeed(MarketFeed):
             logger.warning("[WS] Restarting stream (previous: %s)", self.stream.status())
             self.stream.stop()
         self.stream = KiteTickStream(cfg.KITE_API_KEY, self.kite.access_token,
-                                     token_map, minutes=minutes)
+                                     token_map, minutes=minutes, oi_tokens=oi_map)
         self.stream.start()
         if self._armed:
             self.arm_early(self._armed)
         if self._tracked_options or self._tracked_symbols:
             self.track_positions(self._tracked_options, self._tracked_symbols)
-        logger.info("[WS] Streaming %d instrument(s) at %dm bars", len(token_map), minutes)
+        logger.info("[WS] Streaming %d %s instrument(s) at %dm bars (+%d futures for OI)",
+                    len(token_map), "futures" if fut else "spot", minutes, len(oi_map))
         return True
 
     def stop_stream(self) -> None:
@@ -722,10 +744,11 @@ class KiteTickStream:
     """
 
     def __init__(self, api_key: str, access_token: str,
-                 token_map: Dict[str, int], minutes: int = 5):
+                 token_map: Dict[str, int], minutes: int = 5, oi_tokens: Dict[str, int] = None):
         from feed_ws import BarBuilder
 
         self.token_map = token_map
+        self.oi_by_token = {v: k for k, v in (oi_tokens or {}).items()}   # futures, OI only
         self.by_token = {v: k for k, v in token_map.items()}
         self.minutes = minutes
         self.builders = {sym: BarBuilder(sym, minutes) for sym in token_map}
@@ -779,7 +802,7 @@ class KiteTickStream:
         self._on_reactor(self.ticker.connect, threaded=True)
 
     def _on_connect(self, ws, response):
-        tokens = list(self.token_map.values())
+        tokens = list(self.token_map.values()) + list(self.oi_by_token)
         ws.subscribe(tokens)
         # QUOTE mode carries last price, cumulative volume and OI, which is
         # everything the bar builder and the OI filter need. FULL adds market
@@ -868,7 +891,12 @@ class KiteTickStream:
         with self._lock:
             self.last_message_at = stamp
             for tick in ticks or []:
-                symbol = self.by_token.get(tick.get("instrument_token"))
+                tok = tick.get("instrument_token")
+                if tok in self.oi_by_token:
+                    if tick.get("oi") is not None:
+                        self.oi[self.oi_by_token[tok]] = float(tick["oi"])
+                    continue
+                symbol = self.by_token.get(tok)
                 if not symbol:
                     continue
                 price = float(tick.get("last_price") or 0)

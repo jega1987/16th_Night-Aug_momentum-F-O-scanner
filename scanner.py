@@ -353,9 +353,10 @@ class IndexScanner:
         if one_hour:
             bars = max(bars, ONEHOUR_HISTORY_BARS)
         if self.store and cfg.USE_CANDLE_STORE:
-            df = await self.store.get(symbol, timeframe, bars, use_futures=True)
+            df = await self.store.get(symbol, timeframe, bars, use_futures=cfg.signal_use_futures)
         else:
-            df = await self.feed.get_historical(symbol, timeframe, bars, use_futures=True)
+            df = await self.feed.get_historical(symbol, timeframe, bars,
+                                                use_futures=cfg.signal_use_futures)
 
         # Only closed candles are scored. The last row from Kite (and from the
         # websocket builder) is the bar still forming; judged 20 seconds in,
@@ -619,13 +620,13 @@ class IndexScanner:
         return closed.reset_index(drop=True), None
 
     async def _live_entry(self, symbol: str, fallback: float) -> float:
-        """Live futures price for the entry; the closed bar's close if the quote fails."""
+        """Live price (SIGNAL_SOURCE series) for the entry; the closed bar's close if the quote fails."""
         sq = getattr(self.feed, "stream_quote", None)
         sq = sq(symbol, max_age=5.0) if sq else None
         if sq and sq.get("ltp"):
             return float(sq["ltp"])            # streamed tick, no REST round trip
         try:
-            quote = await self.feed.get_live_quote(symbol, use_futures=True)
+            quote = await self.feed.get_live_quote(symbol, use_futures=cfg.signal_use_futures)
             ltp = float(quote.get("ltp") or 0)
             if ltp > 0 and not quote.get("stale"):
                 return ltp

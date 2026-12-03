@@ -315,6 +315,13 @@ class SignalEngine:
         """Telegram for the 15m track; the One Hour paper track only if enabled."""
         return s.get("timeframe") != ONE_HOUR_TF or cfg.ONEHOUR_TELEGRAM
 
+    def _symbol_on_futures(self, symbol: str) -> bool:
+        """Manage a symbol on futures if any of its open trades was entered on futures."""
+        pos = [s for s in getattr(self, "_pos", {}).values() if s.get("symbol") == symbol]
+        if not pos:
+            return cfg.signal_use_futures
+        return any(cfg.position_use_futures(s.get("timestamp")) for s in pos)
+
     @staticmethod
     def _trend_after_entry(s: Dict, trend: Optional[tuple]) -> Optional[tuple]:
         """
@@ -333,11 +340,11 @@ class SignalEngine:
         return trend[0], trend[1]
 
     @staticmethod
-    async def _one_hour_trend(feed, symbol: str) -> Optional[tuple]:
+    async def _one_hour_trend(feed, symbol: str, use_futures: bool = True) -> Optional[tuple]:
         """(line, direction, completed_at) of the Supertrend on completed 1-hour futures bars."""
         from indicators import bar_done_times
         df = await feed.get_historical(symbol, cfg.ONEHOUR_TRAIL_TF, max(60, cfg.ST_PERIOD * 6),
-                                       use_futures=True)
+                                       use_futures=use_futures)
         if df is None or len(df) < cfg.ST_PERIOD + 2:
             return None
         df = df.reset_index(drop=True)
@@ -595,8 +602,13 @@ class SignalEngine:
             return
         tokens = [int(s["opt_token"]) for s in self._pos.values() if s.get("opt_token")]
         symbols = sorted({s["symbol"] for s in self._pos.values()})
+        fut_syms = {s["symbol"] for s in self._pos.values()
+                    if cfg.position_use_futures(s.get("timestamp"))}
         try:
-            tracker(tokens, symbols)
+            try:
+                tracker(tokens, symbols, futures_symbols=fut_syms)
+            except TypeError:
+                tracker(tokens, symbols)
         except Exception as exc:
             logger.warning("[Engine] Could not stream open positions: %s", exc)
 
@@ -631,10 +643,11 @@ class SignalEngine:
         trail_tf = cfg.POS_TRAIL_TIMEFRAME if cfg.is_positional else cfg.TIMEFRAME
         for symbol in sorted({s["symbol"] for s in live}):
             try:
-                # Entries come from futures candles, so exits must price the same
-                # instrument or the P&L is measuring two different things.
+                # Exits price the same instrument the entry came from (spot since
+                # 3 Dec 2026; futures for trades opened before SIGNAL_SPOT_FROM),
+                # or the P&L would measure two different things.
                 df = await feed.get_historical(symbol, trail_tf, max(60, cfg.ST_PERIOD * 5),
-                                               use_futures=True)
+                                               use_futures=self._symbol_on_futures(symbol))
                 self._stock_px[symbol] = float(df["close"].iloc[-1])
                 if cfg.USE_SUPERTREND_EXIT:
                     # Completed bars only, with the bar's completion time: the
@@ -657,7 +670,8 @@ class SignalEngine:
         if cfg.USE_SUPERTREND_EXIT:
             for symbol in sorted({s["symbol"] for s in live if s.get("timeframe") == ONE_HOUR_TF}):
                 try:
-                    self._trends_1h[symbol] = await self._one_hour_trend(feed, symbol)
+                    self._trends_1h[symbol] = await self._one_hour_trend(
+                        feed, symbol, self._symbol_on_futures(symbol))
                 except Exception as exc:
                     logger.warning("[Engine] 1h Supertrend unavailable for %s: %s", symbol, exc)
 
@@ -1085,7 +1099,8 @@ class SignalEngine:
         closed = []
         for snap in live:
             try:
-                quote = await feed.get_live_quote(snap["symbol"], use_futures=True)
+                quote = await feed.get_live_quote(
+                    snap["symbol"], use_futures=cfg.position_use_futures(snap.get("timestamp")))
                 ltp = float(quote["ltp"])
             except Exception as exc:
                 logger.warning("[Engine] Square-off price missing for %s: %s", snap["symbol"], exc)

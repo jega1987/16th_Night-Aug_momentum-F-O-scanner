@@ -78,12 +78,17 @@ class CandleStore:
 
     # ------------------------------------------------------------------ #
     async def get(self, symbol: str, timeframe: str, bars: int,
-                  use_futures: bool = True) -> pd.DataFrame:
-        """Session bars only (see session_only); otherwise as _get."""
+                  use_futures: Optional[bool] = None) -> pd.DataFrame:
+        """Session bars only (see session_only); otherwise as _get. The store holds
+        ONE series per symbol - the SIGNAL_SOURCE one (spot or futures)."""
+        if use_futures is None:
+            use_futures = cfg.signal_use_futures
         return session_only(await self._get(symbol, timeframe, bars, use_futures))
 
     async def _get(self, symbol: str, timeframe: str, bars: int,
-                   use_futures: bool = True) -> pd.DataFrame:
+                   use_futures: Optional[bool] = None) -> pd.DataFrame:
+        if use_futures is None:
+            use_futures = cfg.signal_use_futures
         """
         Best available series: stored history, the REST gap if needed, and live
         streamed bars spliced on top.
@@ -413,6 +418,30 @@ class CandleStore:
         total = sum(result.values())
         logger.info("[Store] Backfilled %d bars across %d symbol(s)", total, len(symbols))
         return result
+
+    def ensure_series(self) -> None:
+        """
+        The candles table holds one price series per symbol. When SIGNAL_SOURCE
+        changes (futures -> spot, 3 Dec 2026) the stored bars belong to the other
+        series and would splice a basis jump into every chart, so they are
+        dropped once and rebuilt from Kite. The current series is remembered in
+        the table itself as a marker row.
+        """
+        want = "futures" if cfg.signal_use_futures else "spot"
+        marker = "__series__"
+        with session_scope() as db:
+            row = db.query(Candle).filter(Candle.symbol == marker).first()
+            have = row.timeframe if row is not None else "futures"
+            if have == want:
+                return
+            n = db.query(Candle).delete(synchronize_session=False)
+            db.add(Candle(symbol=marker, timeframe=want, timestamp=datetime(2100, 1, 1),
+                          open=0, high=0, low=0, close=0, volume=0))
+        self._mem.clear()
+        self._persisted.clear()
+        self._short.clear()
+        logger.warning("[Store] Candle series switched %s -> %s: %d stored bars dropped, "
+                       "history is reloaded from Kite", have, want, n)
 
     def stats(self) -> Dict:
         total = self.api_calls_made + self.api_calls_saved
