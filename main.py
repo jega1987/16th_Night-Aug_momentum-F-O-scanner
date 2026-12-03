@@ -412,6 +412,8 @@ async def warm_up() -> None:
             feed.early_listener = lambda alerts: loop.call_soon_threadsafe(scanner.on_early, alerts)
             if state.feed_connected and MarketClock.is_market_open():
                 await engine.manage_open_positions(feed)   # load + track open trades now
+        if cfg.RUN_SCHEDULER:
+            store.ensure_series()           # SIGNAL_SOURCE changed? drop the other series once
         # Stored token dead and auto-login on? Refresh now rather than waiting
         # for the next scheduled run - the app may have booted mid-session.
         if not state.feed_connected and cfg.KITE_AUTO_LOGIN and cfg.FEED_MODE == "kite":

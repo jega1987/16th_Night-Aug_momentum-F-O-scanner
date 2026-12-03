@@ -400,6 +400,13 @@ class StrategyConfig:
     # P(loss) 1.7% vs base +12.0R / 31%; One Hour VIX25 +38.2R / 0.2% vs
     # +32.2R / 2.8%. VIX_PCT_MIN_* = minimum INDIA VIX percentile (prev close
     # vs 120 sessions), 0 = off. TREND_DAYS_* = N-day trend must agree, 0 = off.
+    # Price series for signals and trade management (3 Dec 2026, user OK).
+    # "spot" = NSE cash / index candles, the same series the backtest replays
+    # (Dhan cash data); "futures" = the near-month future (live until 3 Dec).
+    # Live vs backtest on 1 Nov-2 Dec matched only ~1 in 10 trades on futures.
+    # Positions opened before SIGNAL_SPOT_FROM keep being managed on futures.
+    SIGNAL_SOURCE: str = os.getenv("SIGNAL_SOURCE", "spot").strip().lower()
+    SIGNAL_SPOT_FROM: str = os.getenv("SIGNAL_SPOT_FROM", "2026-12-03 15:30")
     REGIME_FILTERS: bool = _bool("REGIME_FILTERS", True)
     VIX_PCT_MIN_15M: float = _float("VIX_PCT_MIN_15M", 25.0)
     VIX_PCT_MIN_1H: float = _float("VIX_PCT_MIN_1H", 25.0)
@@ -612,6 +619,28 @@ class StrategyConfig:
 
     def min_composite(self, symbol: str) -> float:
         return self.MIN_COMPOSITE if self.is_index(symbol) else self.EQ_MIN_COMPOSITE
+
+    @property
+    def signal_use_futures(self) -> bool:
+        """Signal candles / entry price from the future (True) or cash/spot (False)."""
+        return self.SIGNAL_SOURCE == "futures"
+
+    def position_use_futures(self, opened) -> bool:
+        """A position is managed on the series it was entered on."""
+        if self.signal_use_futures:
+            return True
+        try:
+            from datetime import datetime as _dt
+            cut = _dt.strptime(self.SIGNAL_SPOT_FROM.strip()[:16], "%Y-%m-%d %H:%M")
+        except Exception:
+            return False
+        if opened is None:
+            return False
+        try:
+            import pandas as _pd
+            return _pd.Timestamp(opened).to_pydatetime() < cut
+        except Exception:
+            return False
 
     def sl_mult(self, symbol: str) -> float:
         return self.ATR_SL_MULT if self.is_index(symbol) else self.EQ_ATR_SL_MULT
