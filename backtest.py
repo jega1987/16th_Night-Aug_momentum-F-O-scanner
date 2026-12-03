@@ -1082,6 +1082,14 @@ PRESETS = {
         ("1h-vix25", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
                           RSI_EXHAUSTION_FILTER=False, BT_VIX_PCT_MIN=25.0)),
     ],
+    # 3 Dec: replay the live period to compare with live paper trades (live_vs_bt.py).
+    "livecheck": [
+        ("15m-live", {"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60,
+                      "BT_EXIT_SAMEDAY_NO_T1": True}),
+        ("15m-old", {"SIGNAL_START_TIME": "09:15", "BT_EXIT_SAMEDAY_NO_T1": True}),
+        ("1h-live", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True, RSI_EXHAUSTION_FILTER=False, BT_EXIT_SAMEDAY_NO_T1=True, BT_VIX_PCT_MIN=25.0)),
+        ("1h-old", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True, RSI_EXHAUSTION_FILTER=False, BT_EXIT_SAMEDAY_NO_T1=True)),
+    ],
     # 2 Dec rerun: stop width only (cache key fixed).
     "slwidth": [
         ("15m-live", dict({"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60, "BT_EXIT_SAMEDAY_NO_T1": True})),
