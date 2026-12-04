@@ -180,7 +180,11 @@ async def job_premarket_backfill():
     if not state.feed_connected and not await connect_feed():
         return
     try:
-        await store.backfill(scanner.symbols(), cfg.TIMEFRAME, cfg.HISTORY_BARS)
+        # Deep enough for the One Hour track's 1-hour squeeze (~2 weeks of 5m).
+        from scanner import ONEHOUR_HISTORY_BARS
+        bars = max(cfg.HISTORY_BARS, cfg.SQUEEZE_HISTORY_BARS,
+                   ONEHOUR_HISTORY_BARS if cfg.ONEHOUR_ENABLED else 0)
+        await store.backfill(scanner.symbols(), cfg.TIMEFRAME, bars)
         store.prune(cfg.CANDLE_RETENTION_DAYS)
         logger.info("[Backfill] %s", store.stats())
     except Exception as exc:

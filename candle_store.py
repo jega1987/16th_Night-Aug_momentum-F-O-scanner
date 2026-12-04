@@ -70,6 +70,7 @@ class CandleStore:
         self._mem: Dict = {}
         self._persisted: Dict = {}
         self._short = set()
+        self._deep_done = set()
         # Scan speed (3 Nov 2026): while a scan runs, newly completed stream
         # bars are queued and written in ONE database session at the end
         # (was: one session with several round trips per stock per scan).
@@ -113,16 +114,24 @@ class CandleStore:
             base = stored.tail(bars).reset_index(drop=True)
             return splice(base, live) if live is not None and not live.empty else base
 
-        from_date = (last_ts.date() if last_ts is not None
-                     else (now_naive() - timedelta(days=self._days_for(timeframe, bars))).date())
+        # Not enough depth stored (e.g. the One Hour track asks for ~2 weeks
+        # after a series switch): fetch the full window once, not just the
+        # bars since the last stored one. A symbol that is still short after
+        # that (new listing) is remembered and not deep-fetched again.
+        key = (symbol, timeframe)
+        deep = (last_ts is None or not have_history) and key not in self._deep_done
+        from_date = ((now_naive() - timedelta(days=self._days_for(timeframe, bars))).date()
+                     if deep or last_ts is None else last_ts.date())
         fresh = await self.feed.get_historical(
             symbol, timeframe, bars, use_futures=use_futures, from_date=from_date)
         self.api_calls_made += 1
 
         self.write(symbol, timeframe, fresh)
         merged = self.read(symbol, timeframe, bars)
-        self._mem[(symbol, timeframe)] = merged
-        self._short.discard((symbol, timeframe))
+        self._mem[key] = merged
+        if deep:
+            self._deep_done.add(key)          # one deep fetch per symbol per run
+        self._short.discard(key)
         base = merged if len(merged) else fresh
         return splice(base, live).tail(bars).reset_index(drop=True) \
             if live is not None and not live.empty else base
@@ -435,7 +444,7 @@ class CandleStore:
             if have == want:
                 return
             n = db.query(Candle).delete(synchronize_session=False)
-            db.add(Candle(symbol=marker, timeframe=want, timestamp=datetime(2100, 1, 1),
+            db.add(Candle(symbol=marker, timeframe=want, timestamp=datetime(2100, 1, 1, 12, 0),  # session hours: retention keeps it
                           open=0, high=0, low=0, close=0, volume=0))
         self._mem.clear()
         self._persisted.clear()
