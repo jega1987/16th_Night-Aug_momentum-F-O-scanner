@@ -263,14 +263,26 @@ class KiteFeed(MarketFeed):
         return best
 
     def _instrument(self, symbol: str, use_futures: bool) -> Dict:
-        if use_futures and (symbol + "::FUT") in self._token_map:
-            return self._token_map[symbol + "::FUT"]
+        # Futures and cash rows are cached under different keys. A futures
+        # request must never be answered with a cached cash row (bug until
+        # 4 Dec 2026: once the cash row of a stock was cached, its "future"
+        # resolved to the cash share - no OI, lot size 1).
+        if use_futures:
+            key = symbol + "::FUT"
+            if key in self._token_map:
+                return self._token_map[key]
+            row = self._find_equity(symbol, True)
+            if row:
+                self._token_map[key] = row
+                return row
+            if symbol in self._token_map:          # no future listed (e.g. INDIA VIX)
+                return self._token_map[symbol]
+            raise KeyError(f"No Kite future for '{symbol}'")
         if symbol in self._token_map:
             return self._token_map[symbol]
-        # Equities from the dynamic universe.
-        row = self._find_equity(symbol, use_futures)
+        row = self._find_equity(symbol, False)
         if row:
-            self._token_map[symbol + ("::FUT" if use_futures else "")] = row
+            self._token_map[symbol] = row
             return row
         raise KeyError(f"No Kite instrument for '{symbol}'")
 
