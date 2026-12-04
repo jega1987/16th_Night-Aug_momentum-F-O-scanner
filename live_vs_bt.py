@@ -42,7 +42,12 @@ def topup():
                                 "WHERE timeframe IN ('5m','15m','1d') GROUP BY symbol, timeframe"), c)
     syms = sorted(last["symbol"].unique())
     ids = dh.instrument_map(syms)
-    today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    # include today's session once the market has closed (nightly run)
+    from clock import now_naive
+    now = now_naive()
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if now.hour * 60 + now.minute >= 15 * 60 + 35:
+        today = today + timedelta(days=1)
     added = 0
     for n, s in enumerate(syms, 1):
         if s not in ids:
