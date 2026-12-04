@@ -69,6 +69,7 @@ def main():
     ap.add_argument("--symbol", default="KOTAKBANK")
     ap.add_argument("--day", default="2026-12-04")
     ap.add_argument("--bar", default="10:05", help="start time of the 5m bar that closed into the signal")
+    ap.add_argument("--walk", default="", help="comma list of bar times: replay live store + backtest data at each")
     args = ap.parse_args()
     from config import cfg
     from candle_store import CandleStore
@@ -108,6 +109,15 @@ def main():
     log({"hist_rows": len(hist), "hist_first": hist["timestamp"].min(), "hist_last": hist["timestamp"].max()})
     log({"live_rows": len(live), "live_first": live["timestamp"].min() if len(live) else None,
          "live_last": live["timestamp"].max() if len(live) else None})
+
+    if args.walk:
+        for t in args.walk.split(","):
+            bt = pd.Timestamp(f"{args.day} {t.strip()}")
+            run(f"W {t} backtest", hist, cfg, filters, store, sym, bt)
+            r = live[live["timestamp"] == bt]
+            if len(r):
+                run(f"W {t} live-asof", live[live["id"] <= int(r["id"].iloc[0])], cfg, filters, store, sym, bt)
+        return
 
     # A / B: backtest data, full and cut
     run("A backtest data, full depth", hist, cfg, filters, store, sym, bar_ts)
