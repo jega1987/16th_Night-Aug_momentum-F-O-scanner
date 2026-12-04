@@ -150,7 +150,9 @@ def compare(since, label):
     for x in rows:
         log({"live": x})
     df = pd.DataFrame(rows)
-    for (track, v), g in df.groupby(["track", "bt"]):
+    if not len(df):
+        log("no live signals since --since")
+    for (track, v), g in (df.groupby(["track", "bt"]) if len(df) else []):
         matched = g[g["bt_R"].notna()]
         b = bt.get(v, pd.DataFrame())
         b = b[(b["entry_time"] >= pd.Timestamp(g["day"].min())) &
