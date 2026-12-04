@@ -166,6 +166,15 @@ def compare(since, label):
         for m in missed.head(40).itertuples():
             log({"bt_only": v, "symbol": m.symbol, "dir": m.direction, "time": str(m.entry_time),
                  "R": round(float(m.r), 2), "exit": m.exit_reason})
+    # every backtest trade since --since that no live signal matched, also on
+    # days the live scanner took nothing
+    for v, b in bt.items():
+        if not len(b):
+            continue
+        b2 = b[b["entry_time"] >= pd.Timestamp(since)]
+        for m in b2[~b2.index.isin(used[v])].itertuples():
+            log({"bt_unmatched": v, "symbol": m.symbol, "dir": m.direction, "time": str(m.entry_time),
+                 "R": round(float(m.r), 2), "exit": m.exit_reason})
     log("DONE")
 
 
