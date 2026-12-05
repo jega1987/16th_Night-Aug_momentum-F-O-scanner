@@ -24,12 +24,17 @@ def log(obj):
     print("RPL " + (json.dumps(obj, default=str) if not isinstance(obj, str) else obj), flush=True)
 
 
+SQZ_TF = "15m"
+HIST_BARS = None
+RULES = None
+
+
 def completed_15m(store, df):
-    sq = store.resample(df, "15m")
+    sq = store.resample(df, SQZ_TF)
     if sq.empty:
         return sq
     last_5m = pd.Timestamp(df["timestamp"].iloc[-1])
-    if pd.Timestamp(sq["timestamp"].iloc[-1]) + timedelta(minutes=15) > last_5m + timedelta(minutes=5):
+    if pd.Timestamp(sq["timestamp"].iloc[-1]) + timedelta(minutes=int(SQZ_TF[:-1])) > last_5m + timedelta(minutes=5):
         sq = sq.iloc[:-1]
     return sq.reset_index(drop=True)
 
@@ -39,12 +44,16 @@ def run(name, d5, cfg, filters, store, symbol, bar_ts):
     d5 = d5[pd.to_datetime(d5["timestamp"]) <= bar_ts].copy()
     d5 = d5[(d5["timestamp"].dt.time >= datetime.strptime("09:15", "%H:%M").time())
             & (d5["timestamp"].dt.time < datetime.strptime("15:30", "%H:%M").time())]
-    d5 = d5.drop_duplicates("timestamp").tail(cfg.SQUEEZE_HISTORY_BARS).reset_index(drop=True)
+    d5 = d5.drop_duplicates("timestamp").tail(HIST_BARS or cfg.SQUEEZE_HISTORY_BARS).reset_index(drop=True)
     if d5.empty or pd.Timestamp(d5["timestamp"].iloc[-1]) != bar_ts:
         log({"case": name, "error": "bar missing", "last": None if d5.empty else d5["timestamp"].iloc[-1]})
         return
     sq = completed_15m(store, d5)
-    res = filters.apply_all(d5, htf=None, oi={"change_pct": 0.0}, symbol=symbol, sqz_df=sq)
+    if RULES is not None:
+        with RULES():
+            res = filters.apply_all(d5, htf=None, oi={"change_pct": 0.0}, symbol=symbol, sqz_df=sq)
+    else:
+        res = filters.apply_all(d5, htf=None, oi={"change_pct": 0.0}, symbol=symbol, sqz_df=sq)
     day = bar_ts.normalize()
     todays = d5[d5["timestamp"] >= day]
     try:
@@ -70,7 +79,12 @@ def main():
     ap.add_argument("--day", default="2026-12-04")
     ap.add_argument("--bar", default="10:05", help="start time of the 5m bar that closed into the signal")
     ap.add_argument("--walk", default="", help="comma list of bar times: replay live store + backtest data at each")
+    ap.add_argument("--one-hour", action="store_true", help="One Hour track rules (60m squeeze)")
     args = ap.parse_args()
+    global SQZ_TF, HIST_BARS, RULES
+    if args.one_hour:
+        from scanner import one_hour_rules, ONEHOUR_HISTORY_BARS
+        SQZ_TF, HIST_BARS, RULES = "60m", ONEHOUR_HISTORY_BARS, one_hour_rules
     from config import cfg
     from candle_store import CandleStore
     from filters import FilterEngine
@@ -100,7 +114,7 @@ def main():
         hist = pd.read_sql(text("SELECT timestamp, open, high, low, close, volume FROM hist_candles "
                                 "WHERE symbol = :s AND timeframe = '5m' AND timestamp >= :a AND timestamp < :b "
                                 "ORDER BY timestamp"), c,
-                           params={"s": sym, "a": day - timedelta(days=30), "b": day + timedelta(days=1)})
+                           params={"s": sym, "a": day - timedelta(days=40), "b": day + timedelta(days=1)})
         live = pd.read_sql(text("SELECT id, timestamp, open, high, low, close, volume FROM candles "
                                 "WHERE symbol = :s AND timeframe = '5m' ORDER BY timestamp"), c,
                            params={"s": sym})
