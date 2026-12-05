@@ -93,7 +93,7 @@ def main():
                                 "FROM scan_logs WHERE symbol = :s AND timestamp >= :a AND timestamp < :b "
                                 "ORDER BY timestamp"), c,
                            params={"s": sym, "a": day + timedelta(hours=9, minutes=15),
-                                   "b": day + timedelta(hours=11)})
+                                   "b": day + timedelta(hours=16)})
         for r in logs.itertuples():
             log({"live_log": str(r.timestamp), "tf": r.timeframe, "sqz_bars": r.squeeze_bars,
                  "close": r.close, "passed": r.passed, "reason": r.rejection_reason})
@@ -111,7 +111,10 @@ def main():
          "live_last": live["timestamp"].max() if len(live) else None})
 
     if args.walk:
-        for t in args.walk.split(","):
+        times = args.walk.split(",") if args.walk != "all" else \
+            [f"{h:02d}:{m:02d}" for h in range(9, 16) for m in range(0, 60, 5)
+             if (9, 15) <= (h, m) <= (15, 10)]
+        for t in times:
             bt = pd.Timestamp(f"{args.day} {t.strip()}")
             run(f"W {t} backtest", hist, cfg, filters, store, sym, bt)
             r = live[live["timestamp"] == bt]
