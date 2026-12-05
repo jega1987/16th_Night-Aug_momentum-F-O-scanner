@@ -60,7 +60,7 @@ def main():
             continue
         last_bar = max(last_bar, d5.timestamp.iloc[-1]) if last_bar is not None else d5.timestamp.iloc[-1]
         close = float(d5.close.iloc[-1])
-        for tf, bucket in (("15m", rows15), ("1h", rows1h)):
+        for tf, bucket in (("15m", rows15), ("60m", rows1h)):
             q = store.resample(d5, tf)
             st = state(q, cfg.MIN_SQUEEZE_BARS)
             if not st:
