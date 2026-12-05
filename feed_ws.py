@@ -46,6 +46,11 @@ class BarBuilder:
     """Aggregates ticks into OHLCV bars for one instrument."""
 
     MIN_TICKS_PER_BAR = 3
+    # A bar whose first tick arrived this long after the bar opened was not
+    # seen from its start (stream started or reconnected mid-bar): its open,
+    # high, low and volume are missing the early ticks. 4 Dec 2026: the stream
+    # starts at ~09:15:34, so every 09:15 bar lacked the opening prints.
+    PARTIAL_AFTER_SECONDS = 15
 
     def __init__(self, symbol: str, minutes: int):
         self.symbol = symbol
@@ -92,8 +97,14 @@ class BarBuilder:
         return closed
 
     def _new_bar(self, bucket: datetime, price: float, volume: float) -> Dict:
+        late = (self.last_tick_at - bucket).total_seconds() > self.PARTIAL_AFTER_SECONDS \
+            if self.last_tick_at is not None else False
         return {"timestamp": bucket, "open": price, "high": price, "low": price,
-                "close": price, "volume": max(0.0, volume), "ticks": 1}
+                "close": price, "volume": max(0.0, volume), "ticks": 1, "partial": bool(late)}
+
+    def partial_times(self) -> set:
+        """Start times of completed bars the stream did not see from their start."""
+        return {b["timestamp"] for b in self.completed if b.get("partial")}
 
     def _finalize(self) -> Dict:
         bar = dict(self.current)

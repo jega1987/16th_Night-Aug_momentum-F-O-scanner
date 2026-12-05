@@ -230,6 +230,26 @@ async def main() -> int:
     snapshot = dict(bb4.current)
     bb4.add_tick(999, 20, base)
     failures += not check("out-of-order tick ignored", bb4.current == snapshot)
+    # 4 Dec 2026: the stream starts ~09:15:34, so its 09:15 bar misses the
+    # opening prints - flagged partial, and the store keeps the REST bar for it.
+    bb5 = BarBuilder("P", 5)
+    for sec, p in [(34, 519.0), (60, 518.5), (200, 518.8), (301, 518.6), (330, 518.9), (601, 519.1)]:
+        bb5.add_tick(p, None, base + _td2(seconds=sec))
+    failures += not check("stream bar joined mid-way flagged partial",
+                          bb5.partial_times() == {base},
+                          f"partial={sorted(bb5.partial_times())}")
+    from candle_store import CandleStore as _CS
+    _st = _CS.__new__(_CS)
+    _st._partial = {("P", "5m"): {base}}
+    _rest = pd.DataFrame({"timestamp": [base, base + _td2(minutes=5)], "open": [519.35, 518.6],
+                          "high": [521.3, 519.0], "low": [517.7, 518.5], "close": [518.1, 518.9],
+                          "volume": [900, 300]})
+    _ws = bb5.frame(include_forming=True)
+    _ws = _ws[~_ws["timestamp"].isin(bb5.partial_times())]
+    _out = _st._splice("P", "5m", _rest, _ws)
+    failures += not check("store uses the REST bar where the stream bar is partial",
+                          len(_out) == 3 and float(_out.iloc[0]["high"]) == 521.3,
+                          f"rows={len(_out)} first high={_out.iloc[0]['high'] if len(_out) else None}")
 
     # --- REST/stream splice ---
     rest = pd.DataFrame({"timestamp": [base + _td2(minutes=5 * i) for i in range(4)],

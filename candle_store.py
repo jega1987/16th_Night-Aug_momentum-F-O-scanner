@@ -71,6 +71,7 @@ class CandleStore:
         self._persisted: Dict = {}
         self._short = set()
         self._deep_done = set()
+        self._partial: Dict = {}          # (symbol, tf) -> stream bars seen only part-way
         # Scan speed (3 Nov 2026): while a scan runs, newly completed stream
         # bars are queued and written in ONE database session at the end
         # (was: one session with several round trips per stock per scan).
@@ -103,16 +104,23 @@ class CandleStore:
         stored = self._cached_read(symbol, timeframe, bars)
         last_ts = stored["timestamp"].iloc[-1] if len(stored) else None
 
+        # Bars the stream joined mid-way (its first bar of the day, or after a
+        # reconnect) are left out of `live`; the exchange's own bar from REST
+        # is used instead. If the store does not hold that bar yet, fetch it.
+        missing_partial = bool(self._partial.get((symbol, timeframe))) and not \
+            self._partial[(symbol, timeframe)].issubset(set(pd.to_datetime(stored["timestamp"]))
+                                                         if len(stored) else set())
         have_history = len(stored) >= bars * 0.9
-        if live is not None and not live.empty and have_history:
+        if live is not None and not live.empty and have_history and not missing_partial:
             self.api_calls_saved += 1
-            return splice(stored, live).tail(bars).reset_index(drop=True)
+            return self._splice(symbol, timeframe, stored, live).tail(bars).reset_index(drop=True)
 
-        if not self._needs_refresh(last_ts, timeframe):
+        if not missing_partial and not self._needs_refresh(last_ts, timeframe):
             self.api_calls_saved += 1
             logger.debug("[Store] %s %s served from cache (%d bars)", symbol, timeframe, len(stored))
             base = stored.tail(bars).reset_index(drop=True)
-            return splice(base, live) if live is not None and not live.empty else base
+            return self._splice(symbol, timeframe, base, live) \
+                if live is not None and not live.empty else base
 
         # Not enough depth stored (e.g. the One Hour track asks for ~2 weeks
         # after a series switch): fetch the full window once, not just the
@@ -133,8 +141,23 @@ class CandleStore:
             self._deep_done.add(key)          # one deep fetch per symbol per run
         self._short.discard(key)
         base = merged if len(merged) else fresh
-        return splice(base, live).tail(bars).reset_index(drop=True) \
+        return self._splice(symbol, timeframe, base, live).tail(bars).reset_index(drop=True) \
             if live is not None and not live.empty else base
+
+    def _splice(self, symbol: str, timeframe: str, base: pd.DataFrame,
+                live: pd.DataFrame) -> pd.DataFrame:
+        """splice(), keeping the stored (REST) version of any bar the stream saw
+        only part-way - splice() alone drops stored rows after the stream's first bar."""
+        out = splice(base, live)
+        partial = self._partial.get((symbol, timeframe))
+        if not partial or base is None or base.empty:
+            return out
+        ts = pd.to_datetime(base["timestamp"])
+        extra = base[ts.isin(partial) & ~ts.isin(pd.to_datetime(out["timestamp"]))]
+        if extra.empty:
+            return out
+        return (pd.concat([out, extra], ignore_index=True)
+                  .sort_values("timestamp").reset_index(drop=True))
 
     def _live_bars(self, symbol: str, timeframe: str) -> Optional[pd.DataFrame]:
         """
@@ -153,7 +176,11 @@ class CandleStore:
         builder = stream.builders.get(symbol)
         if builder is None:
             return None
+        partial = builder.partial_times() if hasattr(builder, "partial_times") else set()
+        self._partial[(symbol, timeframe)] = partial
         completed = builder.frame(include_forming=False)
+        if partial and not completed.empty:
+            completed = completed[~completed["timestamp"].isin(partial)]
         if not completed.empty:
             # Persist only bars not written yet (was: every bar, every scan).
             done = self._persisted.get((symbol, timeframe))
@@ -166,8 +193,10 @@ class CandleStore:
                 self._persisted[(symbol, timeframe)] = new["timestamp"].max()
                 key = (symbol, timeframe)
                 if key in self._mem:
-                    self._mem[key] = splice(self._mem[key], new).tail(2000).reset_index(drop=True)
+                    self._mem[key] = self._splice(symbol, timeframe, self._mem[key], new).tail(2000).reset_index(drop=True)
         frame = builder.frame(include_forming=True)
+        if partial and not frame.empty:
+            frame = frame[~frame["timestamp"].isin(partial)].reset_index(drop=True)
         return frame if not frame.empty else None
 
     def defer_writes(self, on: bool) -> None:
