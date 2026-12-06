@@ -34,7 +34,8 @@ class PnlFilter:
     result: str = "all"              # all | win | loss | open
     exit: str = "all"                # all | any closed status
     basis: str = "option"            # option | stock
-    strategy: str = "15m"            # 15m (live scanner) | 1h (One Hour paper track)
+    strategy: str = "15m"            # 15m (live scanner) | 1h (One Hour paper track) | fixed (Nifty/BNF bot)
+    index: str = "all"               # fixed only: all | NIFTY | BANKNIFTY | MIDCPNIFTY | SENSEX
     errors: List[str] = field(default_factory=list)
 
     def normalise(self) -> "PnlFilter":
@@ -46,9 +47,11 @@ class PnlFilter:
             "result": ("all", "win", "loss", "open"),
             "exit": ("all",) + CLOSED,
             "basis": ("option", "stock"),
-            "strategy": ("15m", "1h"),
+            "strategy": ("15m", "1h", "fixed"),
+            "index": ("all", "NIFTY", "BANKNIFTY", "MIDCPNIFTY", "SENSEX"),
         }
         defaults = PnlFilter()
+        self.index = (self.index or "all").upper() if self.index not in (None, "all") else "all"
         for name, options in allowed.items():
             if getattr(self, name) not in options:
                 setattr(self, name, getattr(defaults, name))

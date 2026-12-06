@@ -17,10 +17,13 @@ Everything is fetched server-to-server. The other bot's DASHBOARD_TOKEN
 Nothing on the other bot changes: if this tab breaks, that bot keeps trading
 and its own link keeps working.
 """
+import csv
 import html as _html
+import io
 import logging
 import re
 import time
+from datetime import date, datetime
 from typing import Optional
 
 import httpx
@@ -80,6 +83,129 @@ async def fetch_state():
     return data, None
 
 
+async def fetch_trades():
+    """(trades payload, None) or (None, error text): every trade that bot has stored, with P&L
+    after charges, gross, charges and slippage per trade (its /api/trades)."""
+    if not enabled():
+        return None, "FIXED_POINTS_URL not set"
+    try:
+        r = await _get("/api/trades", timeout=httpx.Timeout(20.0, connect=5.0))
+    except httpx.HTTPError as exc:
+        return None, f"not reachable: {type(exc).__name__}"
+    if r.status_code != 200:
+        return None, f"answered HTTP {r.status_code}"
+    try:
+        return r.json(), None
+    except ValueError:
+        return None, "sent invalid JSON"
+
+
+def _side(t: dict) -> str:
+    s = (t.get("side") or "").upper()
+    return {"CE": "CALL", "PE": "PUT"}.get(s, s)
+
+
+def pnl_view(f, payload: Optional[dict], state: Optional[dict] = None, err: Optional[str] = None) -> dict:
+    """The Signals & P&L page for the fixed points bot: same shape as pnl_report.build()
+    ({filter, summary, chart, rows}) so the template and /api/pnl treat both alike.
+    P&L is that bot's figure after charges; one row per trade."""
+    from pnl_report import _bucket
+    f.normalise()
+    if err:
+        f.errors.append(f"Nifty/BNF fixed points bot: {err}")
+    start, end = f.window()
+    rows = []
+    for t in (payload or {}).get("trades") or []:
+        try:
+            d = date.fromisoformat(t.get("day") or "")
+        except ValueError:
+            continue
+        at = datetime.combine(d, datetime.min.time())
+        if (start and at < start) or (end and at >= end):
+            continue
+        if f.index != "all" and (t.get("index") or "").upper() != f.index:
+            continue
+        side = _side(t)
+        if f.side != "all" and side != f.side:
+            continue
+        closed = t.get("status") == "CLOSED" and t.get("pnl") is not None
+        if f.result == "open" and closed or f.result in ("win", "loss") and not closed:
+            continue
+        if f.result == "win" and t["pnl"] <= 0 or f.result == "loss" and t["pnl"] > 0:
+            continue
+        rows.append(dict(t, side=side, closed=closed, date=d))
+    done = sorted((r for r in rows if r["closed"]), key=lambda r: (r["day"], r.get("out") or ""))
+    vals = [float(r["pnl"]) for r in done]
+    wins, losses = [v for v in vals if v > 0], [v for v in vals if v <= 0]
+    gross_win, gross_loss = sum(wins), -sum(losses)
+    series: dict = {}
+    for r, v in zip(done, vals):
+        b = series.setdefault(_bucket(r["date"], f.group), {"pnl": 0.0, "trades": 0, "wins": 0})
+        b["pnl"] += v
+        b["trades"] += 1
+        b["wins"] += 1 if v > 0 else 0
+    labels = sorted(series)
+    running, cum = 0.0, []
+    for k in labels:
+        running += series[k]["pnl"]
+        cum.append(round(running, 2))
+    eq = peak = max_dd = 0.0
+    for v in vals:
+        eq += v
+        peak = max(peak, eq)
+        max_dd = max(max_dd, peak - eq)
+    s_in = [r["slip_in"] for r in done if r.get("slip_in") is not None]
+    s_out = [r["slip_out"] for r in done if r.get("slip_out") is not None]
+    slip_rs = sum(((r.get("slip_in") or 0) + (r.get("slip_out") or 0)) * (r.get("qty") or 0) for r in done)
+    stats = (state or {}).get("stats") or {}
+    summary = {
+        "signals": len(rows), "closed": len(done), "open": len(rows) - len(done),
+        "wins": len(wins), "losses": len(losses),
+        "win_rate": round(len(wins) / len(done) * 100, 1) if done else None,
+        "net": round(sum(vals), 2),
+        "gross": round(sum(float(r.get("gross") or 0) for r in done), 2),
+        "charges": round(sum(float(r.get("charges") or 0) for r in done), 2),
+        "charges_est": any(r.get("charges_est") for r in done),
+        "profit_factor": round(gross_win / gross_loss, 2) if gross_loss else None,
+        "avg_win": round(gross_win / len(wins), 2) if wins else None,
+        "avg_loss": round(-gross_loss / len(losses), 2) if losses else None,
+        "best": round(max(vals), 2) if vals else None, "worst": round(min(vals), 2) if vals else None,
+        "max_drawdown": round(max_dd, 2),
+        "slip_n": max(len(s_in), len(s_out)),
+        "slip_in_avg": round(sum(s_in) / len(s_in), 2) if s_in else None,
+        "slip_out_avg": round(sum(s_out) / len(s_out), 2) if s_out else None,
+        "slip_rs": round(slip_rs, 2),
+        "open_mtm": round(float(stats.get("unrealized") or 0), 2),
+        "today_pnl": stats.get("day_pnl"),
+        "mode": (state or {}).get("mode"),
+    }
+    chart = {
+        "labels": labels,
+        "pnl": [round(series[k]["pnl"], 2) for k in labels],
+        "trades": [series[k]["trades"] for k in labels],
+        "win_rate": [round(series[k]["wins"] / series[k]["trades"] * 100, 1) for k in labels],
+        "cumulative": cum,
+    }
+    rows.sort(key=lambda r: (r["day"], r.get("in") or ""), reverse=True)
+    for r in rows:
+        r.pop("date", None)
+    return {"filter": f, "summary": summary, "chart": chart, "rows": rows}
+
+
+CSV_COLUMNS = ["day", "in", "out", "index", "side", "option", "qty", "signal", "entry", "slip_in", "exit_ref",
+               "exit", "slip_out", "target", "target2", "target3", "reached", "status", "reason", "gross",
+               "charges", "pnl", "mode"]
+
+
+def trades_csv(payload: Optional[dict]) -> str:
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow([c if c != "pnl" else "net_pnl" for c in CSV_COLUMNS])
+    for t in sorted((payload or {}).get("trades") or [], key=lambda t: (t.get("day") or "", t.get("in") or "")):
+        w.writerow(["" if t.get(c) is None else (_side(t) if c == "side" else t.get(c)) for c in CSV_COLUMNS])
+    return out.getvalue()
+
+
 IDLE_PHASES = ("starting", "waiting", "closed", "holiday", "backtest")
 
 
@@ -122,7 +248,11 @@ def rewrite_page(raw: str, token: Optional[str]) -> str:
     compact = ("<style>header{gap:8px;padding-bottom:10px;margin-bottom:12px}"
                ".banner{padding:7px 11px;margin-bottom:8px}</style>")
     page = page.replace("</head>", compact + "</head>", 1)
-    page = re.sub(r"<body([^>]*)>", lambda m: f"<body{m.group(1)}>\n{nav_html(token)}", page, count=1)
+    # class="embed": that page switches to its compact layout (small cards, notes instead of banners)
+    # and points its trade history to Signals & P&L here (/pnl?strategy=fixed)
+    page = re.sub(r"<body([^>]*)>",
+                  lambda m: (f"<body{m.group(1)}>" if "class=" in m.group(1) else f'<body class="embed"{m.group(1)}>')
+                  + f"\n{nav_html(token)}", page, count=1)
     return page
 
 
@@ -203,6 +333,15 @@ def build_router(require_token) -> APIRouter:
         if r.status_code != 200:
             return JSONResponse({"error": f"HTTP {r.status_code}"}, status_code=502)
         return Response(r.content, media_type="application/json", headers={"Cache-Control": "no-store"})
+
+    @router.get("/fixed/trades.csv")
+    async def fixed_trades_csv(_=Depends(require_token)):
+        payload, err = await fetch_trades()
+        if err:
+            return JSONResponse({"error": err}, status_code=502)
+        return Response(trades_csv(payload), media_type="text/csv; charset=utf-8", headers={
+            "Content-Disposition": "attachment; filename=nifty_bnf_fixed_points_trades.csv",
+            "Cache-Control": "no-store"})
 
     @router.get("/fixed/backtest.csv")
     async def fixed_backtest(_=Depends(require_token)):

@@ -60,6 +60,12 @@
   .empty{border:1px dashed var(--rule); border-radius:3px; padding:22px; text-align:center; color:var(--muted)}
   footer{border-top:1px solid var(--rule); padding-top:12px; color:var(--faint); font-size:11px}
   .navrow{display:contents}
+  .stratform{display:flex; align-items:center; gap:6px}
+  .stratform select{width:auto; font-size:11px; padding:4px 8px; border-color:var(--strat,var(--rule))}
+  .stratform.fixed select{--strat:#f472b6; color:#f472b6}
+  .fxtable td .sub{font-size:10px; color:var(--faint)}
+  .fxtable .opt{font-size:11px}
+  .fxtable .reason{white-space:normal; max-width:120px; text-align:left}
   .filterbox > summary{display:none}
   @media (max-width:640px){
     body{padding:12px 10px 50px}
@@ -103,6 +109,21 @@
     .sigtable .c-noopt, .sigtable .c-nofill{grid-column:1 / -1; text-align:left}
     .sigtable .c-status{grid-area:status} .sigtable .c-spnl{grid-area:spnl; text-align:right !important}
     .sigtable .c-lots{display:none !important}
+    /* fixed points trades: one card per trade */
+    .fxtable thead{display:none}
+    .fxtable, .fxtable tbody{display:block}
+    .fxtable tr{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px 10px;
+      grid-template-areas:"idx idx pnl" "opt opt time" "ent ext tgt" "res res date";
+      background:var(--panel); border:1px solid var(--rule); border-radius:4px; padding:11px 12px; margin-top:8px}
+    .fxtable td{display:block; padding:0; border:0; text-align:left; white-space:normal; max-width:none}
+    .fxtable td[data-l]::before{content:attr(data-l); display:block; font-size:9px; letter-spacing:.12em;
+      text-transform:uppercase; color:var(--faint); margin-bottom:1px}
+    .fxtable .f-idx{grid-area:idx; font-size:14px; font-weight:600} .fxtable .f-opt{grid-area:opt}
+    .fxtable .f-pnl{grid-area:pnl; text-align:right; font-size:14px; font-weight:600}
+    .fxtable .f-time{grid-area:time; text-align:right; color:var(--muted); font-size:11px}
+    .fxtable .f-ent{grid-area:ent} .fxtable .f-ext{grid-area:ext} .fxtable .f-tgt{grid-area:tgt; text-align:right}
+    .fxtable .f-res{grid-area:res} .fxtable .f-date{grid-area:date; text-align:right; color:var(--muted); font-size:11px}
+    .fxtable .f-qty{display:none}
   }
 </style>
 </head>
@@ -112,13 +133,25 @@
 {% set s = summary %}
 
 <header>
-  <h1>Signals &amp; P&amp;L{% if f.strategy == '1h' %} <span style="font-weight:400">/ One Hour (paper)</span>{% endif %}</h1>
-  <span class="lbl">{{ 'option premium' if f.basis == 'option' else 'stock / futures level' }} basis</span>
+  <h1>Signals &amp; P&amp;L{% if f.strategy == '1h' %} <span style="font-weight:400">/ One Hour (paper)</span>{% elif f.strategy == 'fixed' %} <span style="font-weight:400">/ Nifty·BNF Fixed Points</span>{% endif %}</h1>
+  <span class="lbl">{% if f.strategy == 'fixed' %}option premium · after charges{% else %}{{ 'option premium' if f.basis == 'option' else 'stock / futures level' }} basis{% endif %}</span>
   <div class="spacer"></div>
   <nav class="navrow">
-  <a class="btn {% if f.strategy != '1h' %}on{% endif %}" href="/pnl?strategy=15m{{ tq }}">15 Min</a>
-  <a class="btn {% if f.strategy == '1h' %}on{% endif %}" href="/pnl?strategy=1h{{ tq }}">One Hour</a>
+  <form class="stratform{% if f.strategy == 'fixed' %} fixed{% endif %}" method="get" action="/pnl">
+    {% if token %}<input type="hidden" name="token" value="{{ token }}">{% endif %}
+    <label class="lbl" for="stratSel">strategy</label>
+    <select name="strategy" id="stratSel" onchange="this.form.submit()">
+      <option value="15m" {% if f.strategy == '15m' %}selected{% endif %}>F&amp;O + Index BB · 15 min</option>
+      <option value="1h" {% if f.strategy == '1h' %}selected{% endif %}>F&amp;O + Index BB · One hour</option>
+      {% if fixed_points_on %}<option value="fixed" {% if f.strategy == 'fixed' %}selected{% endif %}>Nifty/BNF Fixed Points</option>{% endif %}
+    </select>
+    <noscript><button class="btn" type="submit">Go</button></noscript>
+  </form>
+  {% if f.strategy == 'fixed' %}
+  <a class="btn" href="/fixed/trades.csv{% if token %}?token={{ token|urlencode }}{% endif %}">CSV</a>
+  {% else %}
   <a class="btn" href="/api/export.csv?days=3650{{ tq }}">CSV</a>
+  {% endif %}
   </nav>
 </header>
 
@@ -140,6 +173,13 @@
       {% for v, t in [('day','Day'),('week','Week'),('month','Month')] %}
       <option value="{{ v }}" {% if f.group == v %}selected{% endif %}>{{ t }}</option>{% endfor %}
     </select></label>
+  {% if f.strategy == 'fixed' %}
+  <label><span class="lbl">Index</span>
+    <select name="index">
+      {% for v, t in [('all','All indices'),('NIFTY','Nifty'),('BANKNIFTY','Bank Nifty'),('MIDCPNIFTY','Midcap Select')] %}
+      <option value="{{ v }}" {% if f.index == v %}selected{% endif %}>{{ t }}</option>{% endfor %}
+    </select></label>
+  {% else %}
   <label><span class="lbl">P&amp;L basis</span>
     <select name="basis">
       <option value="option" {% if f.basis == 'option' %}selected{% endif %}>Option premium</option>
@@ -151,6 +191,7 @@
       {% for v, t in [('all','Stocks + indices'),('EQUITY','Stocks'),('INDEX','Indices')] %}
       <option value="{{ v }}" {% if f.asset == v %}selected{% endif %}>{{ t }}</option>{% endfor %}
     </select></label>
+  {% endif %}
   <label><span class="lbl">Side</span>
     <select name="side">
       {% for v, t in [('all','CALL + PUT'),('CALL','CALL'),('PUT','PUT')] %}
@@ -161,23 +202,46 @@
       {% for v, t in [('all','All'),('win','Winners'),('loss','Losers'),('open','Open')] %}
       <option value="{{ v }}" {% if f.result == v %}selected{% endif %}>{{ t }}</option>{% endfor %}
     </select></label>
+  {% if f.strategy != 'fixed' %}
   <label><span class="lbl">Exit</span>
     <select name="exit">
       {% for v, t in [('all','Any'),('TP3','Target 3'),('SL','Stop-loss'),('TRAIL-PROFIT','Trail after T1'),('TRAIL-STOP','Trail before T1'),('ST-FLIP','Supertrend flip'),('SQUAREOFF','Time / square-off')] %}
       <option value="{{ v }}" {% if f.exit == v %}selected{% endif %}>{{ t }}</option>{% endfor %}
     </select></label>
+  {% endif %}
   <div class="actions">
     <button class="btn on" type="submit">Apply</button>
-    <a class="btn" href="/pnl?{{ tq[1:] }}">Reset</a>
+    <a class="btn" href="/pnl?strategy={{ f.strategy }}{{ tq }}">Reset</a>
   </div>
 </form>
 </details>
 
 {% for e in f.errors %}<div class="banner">{{ e }}</div>{% endfor %}
-{% if f.basis == 'option' and s.without_option_data %}
+{% if f.strategy != 'fixed' and f.basis == 'option' and s.without_option_data %}
 <div class="banner">{{ s.without_option_data }} of these {{ s.signals }} signals have no option prices (recorded before option tracking, or the option quote was unavailable). They are listed but left out of the option P&amp;L. Switch the basis to <b>Stock / futures level</b> to include them.</div>
 {% endif %}
 
+{% if f.strategy == 'fixed' %}
+<div class="stats">
+  <div class="stat"><div class="lbl">net p&amp;l <span style="text-transform:none">after charges</span></div>
+    <div class="v num {% if s.net > 0 %}up{% elif s.net < 0 %}down{% endif %}">{{ '{:+,.0f}'.format(s.net) }}</div>
+    <div class="s num">gross {{ '{:+,.0f}'.format(s.gross) }}</div></div>
+  <div class="stat"><div class="lbl">closed trades</div><div class="v num">{{ s.closed }}</div>
+    <div class="s num">{{ s.wins }} won · {{ s.losses }} lost{% if s.open %} · <span class="up">{{ s.open }} open</span> MTM {{ '{:+,.0f}'.format(s.open_mtm) }}{% endif %}</div></div>
+  <div class="stat"><div class="lbl">win rate</div><div class="v num">{{ '{}%'.format(s.win_rate) if s.win_rate is not none else '—' }}</div></div>
+  <div class="stat"><div class="lbl">profit factor</div><div class="v num {% if s.profit_factor and s.profit_factor >= 1 %}up{% elif s.profit_factor %}down{% endif %}">{{ s.profit_factor if s.profit_factor is not none else '—' }}</div>
+    <div class="s">above 1.0 = making money</div></div>
+  <div class="stat"><div class="lbl">avg win / loss</div>
+    <div class="v num"><span class="up">{{ '{:,.0f}'.format(s.avg_win) if s.avg_win is not none else '—' }}</span> / <span class="down">{{ '{:,.0f}'.format(s.avg_loss) if s.avg_loss is not none else '—' }}</span></div></div>
+  <div class="stat"><div class="lbl">max drawdown</div><div class="v num down">{{ '{:,.0f}'.format(-s.max_drawdown) if s.max_drawdown else '0' }}</div>
+    <div class="s">{{ s.mode|lower if s.mode else '' }}</div></div>
+  <div class="stat"><div class="lbl">charges</div><div class="v num {% if s.charges %}down{% endif %}">{{ '{:,.0f}'.format(-s.charges) if s.charges else '0' }}</div>
+    <div class="s">{% if s.charges_est %}≈ older trades estimated{% else %}brokerage + taxes{% endif %}</div></div>
+  <div class="stat" title="Premium points per trade, + = worse than intended: entry vs the option price at the signal, exit vs the SL / target level"><div class="lbl">slippage in / out</div>
+    <div class="v num {% if s.slip_rs > 0 %}down{% elif s.slip_rs < 0 %}up{% endif %}">{% if s.slip_n %}{{ '{:+.1f}'.format(s.slip_in_avg) if s.slip_in_avg is not none else '—' }} / {{ '{:+.1f}'.format(s.slip_out_avg) if s.slip_out_avg is not none else '—' }}{% else %}—{% endif %}</div>
+    <div class="s num">{% if s.slip_n %}{{ '{:+,.0f}'.format(-s.slip_rs) }} on {{ s.slip_n }} trades{% else %}recorded from 7 Dec{% endif %}</div></div>
+</div>
+{% else %}
 <div class="stats">
   <div class="stat"><div class="lbl">net p&amp;l (closed)</div>
     <div class="v num {% if s.net > 0 %}up{% elif s.net < 0 %}down{% endif %}">{{ '{:+,.0f}'.format(s.net) }}</div>
@@ -197,6 +261,7 @@
     <div class="s num">{% if s.fill_checked %}{{ s.fill_checked }} trades · buy {{ '{:+.2f}'.format(s.fill_entry_avg_pct) if s.fill_entry_avg_pct is not none else '—' }}% vs paper{% else %}from 23 Nov{% endif %}</div></div>
   <div class="stat"><div class="lbl">avg R (stock level)</div><div class="v num">{{ '{:+.2f}'.format(s.avg_r) if s.avg_r is not none else '—' }}</div></div>
 </div>
+{% endif %}
 
 <div class="chartbox">
   <div class="shead"><span class="lbl">p&amp;l by {{ f.group }}</span><span class="lbl">bars = period · line = running total</span></div>
@@ -207,6 +272,39 @@
   {% endif %}
 </div>
 
+{% if f.strategy == 'fixed' %}
+<section>
+  <div class="shead"><span class="lbl">trades ({{ rows|length }})</span><span class="lbl">option premium per unit · slip + = worse than intended · net = after charges</span></div>
+  {% if rows %}
+  <div class="scroll">
+  <table class="fxtable">
+    <thead><tr>
+      <th class="l">Date</th><th class="l">In → Out</th><th class="l">Index</th><th class="l">Option</th><th>Qty</th>
+      <th>Entry</th><th>Exit</th><th>T1 / T2 / T3</th><th class="l">Result</th><th>Net P&amp;L</th>
+    </tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr>
+        <td class="l num f-date">{{ r.day[8:10] }}-{{ r.day[5:7] }}</td>
+        <td class="l num f-time">{{ r['in'] or '—' }} → {{ r.out or '—' }}</td>
+        <td class="l f-idx">{{ r.index }} <span class="tag" style="color:{{ 'var(--long)' if r.side=='CALL' else 'var(--short)' }}">{{ r.side }}</span></td>
+        <td class="l num opt f-opt">{{ r.option or '—' }}</td>
+        <td class="num f-qty">{{ r.qty or '—' }}</td>
+        <td class="num f-ent" data-l="Entry">{{ '{:,.2f}'.format(r.entry) if r.entry else '—' }}{% if r.signal %}<div class="sub">signal {{ '{:,.2f}'.format(r.signal) }}</div><div class="sub">slip {{ '{:+.2f}'.format(r.slip_in) if r.slip_in is not none else '—' }}</div>{% endif %}</td>
+        <td class="num f-ext" data-l="Exit">{{ '{:,.2f}'.format(r.exit) if r.exit else '—' }}{% if r.exit_ref and r.closed %}<div class="sub">at {{ '{:,.2f}'.format(r.exit_ref) }}</div><div class="sub">slip {{ '{:+.2f}'.format(r.slip_out) if r.slip_out is not none else '—' }}</div>{% endif %}</td>
+        <td class="num f-tgt" data-l="T1 / T2 / T3">{% for k, lvl in [(1, r.target), (2, r.target2), (3, r.target3)]|selectattr("1")|list %}<span class="{% if (r.reached or 0) >= k %}hit{% else %}flat{% endif %}">{{ '{:,.1f}'.format(lvl) }}</span>{% if not loop.last %} / {% endif %}{% endfor %}</td>
+        <td class="reason f-res" title="{{ r.reason }}">{% if r.closed %}{{ r.reason|replace(' (exchange order)', '') }}{% else %}<span class="up">OPEN</span>{% endif %}</td>
+        <td class="num f-pnl {% if r.closed and r.pnl > 0 %}up{% elif r.closed and r.pnl < 0 %}down{% endif %}">{% if r.closed %}{{ '{:+,.0f}'.format(r.pnl) }}<div class="sub">gross {{ '{:+,.0f}'.format(r.gross or 0) }}</div><div class="sub">charges {% if r.charges_est %}≈{% endif %}{{ '{:,.0f}'.format(r.charges or 0) }}</div>{% else %}—{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <div class="empty">No trades in this range yet.</div>
+  {% endif %}
+</section>
+{% else %}
 <section>
   <div class="shead"><span class="lbl">signals ({{ rows|length }})</span><span class="lbl">option prices are premiums per unit · SL/T1–T3 premiums are estimates</span></div>
   {% if rows %}
@@ -261,8 +359,9 @@
   <div class="empty">No signals match these filters.</div>
   {% endif %}
 </section>
+{% endif %}
 
-<footer>{{ now }} · paper signals only, no orders are placed · option SL/target premiums are model estimates at signal time · not investment advice</footer>
+<footer>{% if f.strategy == 'fixed' %}{{ now }} · trades of the Nifty/BNF fixed points bot (its own Railway project) · P&amp;L after brokerage and taxes · not investment advice{% else %}{{ now }} · paper signals only, no orders are placed · option SL/target premiums are model estimates at signal time · not investment advice{% endif %}</footer>
 
 <script>
   (function(){
