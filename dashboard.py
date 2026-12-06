@@ -503,11 +503,23 @@ async def performance_page(request: Request,
 
 
 def _pnl_filter(period, date_from, date_to, group, symbol, asset, side, result, exit, basis,
-                strategy="15m"):
+                strategy="15m", index="all"):
     import pnl_report
     return pnl_report.PnlFilter(period=period, date_from=date_from or None, date_to=date_to or None,
                                 group=group, symbol=symbol or "", asset=asset, side=side,
-                                result=result, exit=exit, basis=basis, strategy=strategy)
+                                result=result, exit=exit, basis=basis, strategy=strategy,
+                                index=index or "all")
+
+
+async def _pnl_data(f):
+    """P&L report for the chosen strategy: this scanner's signals, or the Nifty/BNF fixed points
+    bot's trades (fetched from that bot, see fixed_points.pnl_view)."""
+    import pnl_report
+    if f.strategy == "fixed":
+        payload, err = await fixed_points.fetch_trades()
+        state, _ = await fixed_points.fetch_state()
+        return fixed_points.pnl_view(f, payload, state, err)
+    return pnl_report.build(f)
 
 
 @app.get("/pnl")
@@ -517,12 +529,12 @@ async def pnl_page(request: Request,
                    symbol: Optional[str] = Query(default=None), asset: str = Query(default="all"),
                    side: str = Query(default="all"), result: str = Query(default="all"),
                    exit: str = Query(default="all"), basis: str = Query(default="option"),
-                   strategy: str = Query(default="15m"),
+                   strategy: str = Query(default="15m"), index: str = Query(default="all"),
                    token: Optional[str] = Query(default=None), _=Depends(require_token)):
-    """Signals and P&L with date range, grouping and filters."""
-    import pnl_report
-    f = _pnl_filter(period, date_from, date_to, group, symbol, asset, side, result, exit, basis, strategy)
-    data = pnl_report.build(f)
+    """Signals and P&L with date range, grouping and filters - for the BB scanner (15 min / one
+    hour) or, from the strategy dropdown, the Nifty/BNF fixed points bot."""
+    f = _pnl_filter(period, date_from, date_to, group, symbol, asset, side, result, exit, basis, strategy, index)
+    data = await _pnl_data(f)
     ctx = {"token": token or "", "now": now_naive().strftime("%d %b %Y, %H:%M IST"),
            "f": data["filter"], "summary": data["summary"], "chart": data["chart"],
            "rows": data["rows"], "session": MarketClock.session_label()}
@@ -560,11 +572,10 @@ async def api_pnl(period: str = Query(default="month"), date_from: Optional[str]
                   symbol: Optional[str] = Query(default=None), asset: str = Query(default="all"),
                   side: str = Query(default="all"), result: str = Query(default="all"),
                   exit: str = Query(default="all"), basis: str = Query(default="option"),
-                   strategy: str = Query(default="15m"),
+                   strategy: str = Query(default="15m"), index: str = Query(default="all"),
                   _=Depends(require_token)):
-    import pnl_report
-    f = _pnl_filter(period, date_from, date_to, group, symbol, asset, side, result, exit, basis, strategy)
-    data = pnl_report.build(f)
+    f = _pnl_filter(period, date_from, date_to, group, symbol, asset, side, result, exit, basis, strategy, index)
+    data = await _pnl_data(f)
     return {"filter": {k: v for k, v in vars(data["filter"]).items()},
             "summary": data["summary"], "chart": data["chart"], "signals": data["rows"]}
 
