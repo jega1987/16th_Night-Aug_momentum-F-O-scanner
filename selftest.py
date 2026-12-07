@@ -12,6 +12,7 @@ import asyncio
 import math
 import os
 import pathlib
+import re
 import sys
 from datetime import datetime, time as dtime
 
@@ -297,6 +298,26 @@ async def main() -> int:
                  if f.name not in ("selftest.py", "fixed_points.py") and needle in f.read_text().lower()]
     failures += not check("no removed-broker references remain", not leftovers,
                           ", ".join(leftovers) if leftovers else "clean")
+    # --- Option Squeeze tab: the other bot's page must call /squeeze/*, never this app's /api ---
+    import option_squeeze as _osq
+    _sq_raw = ('<html><head><title>Option Squeeze Scanner</title></head><body><header>'
+               '<button id="pause" onclick="togglePause()">Pause entries</button></header>'
+               '<a href="/trades.csv">csv</a><button onclick="post(\'/api/backtest/run\')">Run</button>'
+               '<button onclick="post(\'/api/backtest/stop\')">Stop</button><a href="/backtest.csv">bt</a>'
+               '<script>post("/api/pause?on=1"); fetch("/api/state");</script></body></html>')
+    _sq_page = _osq.rewrite_page(_sq_raw, None, controls=False)
+    # (the tab bar's own /api/feed call is this dashboard's and stays as it is)
+    _sq_left = [u for u in re.findall(r"""["'](/(?:api/|trades\.csv|backtest\.csv)[^"']*)""", _sq_page)
+                if not u.startswith("/api/feed")]
+    failures += not check("Option Squeeze tab re-points every call of that page to /squeeze/*",
+                          not _sq_left and _sq_page.count("/squeeze/") >= 6,
+                          f"left: {_sq_left}" if _sq_left else "all re-pointed")
+    failures += not check("Option Squeeze tab is in the tab bar and open on /squeeze",
+                          'class="tab t-squeeze on"' in _sq_page and "Option Squeeze" in _sq_page)
+    failures += not check("Option Squeeze controls hidden unless OPTION_SQUEEZE_CONTROLS",
+                          "#pause,button" in _sq_page
+                          and "#pause,button" not in _osq.rewrite_page(_sq_raw, None, controls=True))
+
     failures += not check("unknown FEED_MODE fails loudly instead of defaulting",
                           "raise ValueError" in pathlib.Path("feed_mock.py").read_text())
 

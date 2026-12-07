@@ -540,6 +540,17 @@ class StrategyConfig:
     # buttons close real positions.
     FIXED_POINTS_CONTROLS: bool = _bool("FIXED_POINTS_CONTROLS", False)
 
+    # ---------- Option squeeze bot (third dashboard tab) ----------
+    # The hourly option-squeeze scanner (Railway project "Index options ATM
+    # Squeeze") is shown on /squeeze, fetched server-to-server like /fixed.
+    # Blank URL turns the tab off.
+    OPTION_SQUEEZE_URL: str = os.getenv(
+        "OPTION_SQUEEZE_URL",
+        "https://atm-average-price-cross-strategy-index-production.up.railway.app").strip().rstrip("/")
+    # Pause entries / Run backtest / Stop for that bot from this dashboard.
+    # Off by default: this page may be open to anyone with the link.
+    OPTION_SQUEEZE_CONTROLS: bool = _bool("OPTION_SQUEEZE_CONTROLS", False)
+
 
     # ---------- Kite Connect ----------
     KITE_API_KEY: str = os.getenv("KITE_API_KEY", "")
