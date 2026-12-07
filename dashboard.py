@@ -115,6 +115,9 @@ import fixed_points  # noqa: E402
 
 app.include_router(fixed_points.build_router(require_token))
 templates.env.globals["fixed_points_on"] = fixed_points.enabled()
+import option_squeeze  # noqa: E402
+app.include_router(option_squeeze.build_router(require_token))
+templates.env.globals["option_squeeze_on"] = option_squeeze.enabled()
 
 
 # --------------------------------------------------------------------------- #
@@ -388,10 +391,13 @@ def _bb_feed_status() -> dict:
 
 @app.get("/api/feed")
 async def api_feed(which: str = Query(default="bb"), _=Depends(require_token)):
-    """Broker feed behind the open tab: 'bb' (this scanner) or 'fixed' (the Nifty/BNF bot)."""
+    """Broker feed behind the open tab: 'bb' (this scanner), 'fixed' (the Nifty/BNF bot) or
+    'squeeze' (the option squeeze bot)."""
     try:
         if which == "fixed":
             return JSONResponse(await fixed_points.feed_status(), headers={"Cache-Control": "no-store"})
+        if which == "squeeze":
+            return JSONResponse(await option_squeeze.feed_status(), headers={"Cache-Control": "no-store"})
         return JSONResponse(_bb_feed_status(), headers={"Cache-Control": "no-store"})
     except Exception as exc:
         logger.exception("[Feed] status failed")

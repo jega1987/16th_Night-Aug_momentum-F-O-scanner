@@ -229,7 +229,8 @@ async def feed_status() -> dict:
 def nav_html(token: Optional[str], active: str = "fixed") -> str:
     """The same coloured tab bar as every other page (templates/_tabs.html)."""
     return _tabs_env.get_template("_tabs.html").render(
-        tab=active, token=token or "", fixed_points_on=enabled())
+        tab=active, token=token or "", fixed_points_on=enabled(),
+        option_squeeze_on=bool(cfg.OPTION_SQUEEZE_URL))
 
 
 def rewrite_page(raw: str, token: Optional[str]) -> str:
