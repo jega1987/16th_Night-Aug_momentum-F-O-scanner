@@ -325,7 +325,9 @@ class SymbolBacktest:
                 # setting it reads must be part of the key (2 Dec: SL-width variants
                 # silently reused the default stops)
                 c.POS_SL_ATR_MULT, getattr(c, "POS_SL_ATR_TIMEFRAME", "60m"), c.SL_RANGE_FRACTION,
-                c.SL_HTF_ATR_MULT, getattr(c, "ATR_SL_MULT", None), getattr(c, "EQ_ATR_SL_MULT", None))
+                c.SL_HTF_ATR_MULT, getattr(c, "ATR_SL_MULT", None), getattr(c, "EQ_ATR_SL_MULT", None),
+                # 7 Dec: hard-fail set varies in the daily test
+                tuple(c.HARD_FAIL_FACTORS), getattr(c, "REQUIRE_INTRADAY_SQUEEZE", None))
 
     def _evaluate(self, i: int) -> Optional[Dict]:
         key = (i, self._filter_signature())
@@ -516,6 +518,10 @@ class SymbolBacktest:
             from clock import _parse_time
         if mst and pd.Timestamp(close_ts).time() < _parse_time(mst, time(9, 20)):
             return "before BT_MIN_SIGNAL_TIME"
+        # 7 Dec: one side only (box LONG-only test).
+        only = getattr(cfg, "BT_ONLY_SIDE", None)
+        if only and t["direction"] != only:
+            return "BT_ONLY_SIDE"
         if MARKET is not None:
             m = MARKET.at(close_ts)
             t["mkt_trend"], t["mkt_adx"], t["mkt_day"] = m["trend"], round(m["adx"], 1), m["day"]
@@ -937,6 +943,16 @@ def save_trades(engine, trades: List[Dict], run_id: str, label: str) -> None:
 _ONE_HOUR = {"BT_NO_TIME_RULES": True, "BT_SQZ_TF": "60m", "BT_ST_TF": "sqz",
              "REQUIRE_INTRADAY_SQUEEZE": False}
 
+_LIVE15 = {"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60,
+           "BT_EXIT_SAMEDAY_NO_T1": True}
+_LIVE1H = dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True, RSI_EXHAUSTION_FILTER=False,
+               BT_VIX_PCT_MIN=25.0, BT_EXIT_SAMEDAY_NO_T1=True)
+# Daily squeeze (completed daily bars), 5-minute breakout entries 09:20-15:15,
+# coil must have released within the last 2 sessions, 15m Supertrend exit.
+_DAILY = {"SIGNAL_START_TIME": "09:15", "BT_SQZ_TF": "1d", "REQUIRE_INTRADAY_SQUEEZE": False,
+          "COIL_MEMORY_BARS": 2, "FIRST_BREAK_FULL_MEMORY": True, "BT_VIX_PCT_MIN": 25.0,
+          "BT_EXIT_SAMEDAY_NO_T1": True}
+
 PRESETS = {
     "base": [("live-rules", {})],
     # 7-Nov: squeeze release on 15m (live) vs 1-hour vs daily bars, 5-minute
@@ -1081,6 +1097,22 @@ PRESETS = {
                            RSI_EXHAUSTION_FILTER=False, BT_THRUST=True)),
         ("1h-vix25", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True,
                           RSI_EXHAUSTION_FILTER=False, BT_VIX_PCT_MIN=25.0)),
+    ],
+    # 7 Dec (user): box detector (watch-only today) and a daily-squeeze track
+    # (friend's scanner: daily coil, intraday breakout), on the LIVE settings.
+    "boxdaily": [
+        ("15m-live", dict(_LIVE15)),
+        ("1h-live", dict(_LIVE1H)),
+        ("box-live", dict(_LIVE15, SQUEEZE_DETECTOR="box", BOX_MAX_WIDTH_ATR=2.5)),
+        ("either-live", dict(_LIVE15, SQUEEZE_DETECTOR="either", BOX_MAX_WIDTH_ATR=2.5)),
+        ("box-long", dict(_LIVE15, SQUEEZE_DETECTOR="box", BOX_MAX_WIDTH_ATR=2.5, BT_ONLY_SIDE="LONG")),
+        ("box-to1015", dict(_LIVE15, SQUEEZE_DETECTOR="box", BOX_MAX_WIDTH_ATR=2.5, SIGNAL_END_TIME="10:15")),
+        ("d1-live", dict(_DAILY)),
+        ("d1-novol", dict(_DAILY, HARD_FAIL_FACTORS=["direction", "squeeze", "adx"])),
+        ("d1-novol-noadx", dict(_DAILY, HARD_FAIL_FACTORS=["direction", "squeeze"])),
+        ("d1-novol-nogap", dict(_DAILY, HARD_FAIL_FACTORS=["direction", "squeeze", "adx"], GAP_FILTER=False)),
+        ("d1-novol-hold", dict(_DAILY, HARD_FAIL_FACTORS=["direction", "squeeze", "adx"],
+                               BT_EXIT_SAMEDAY_NO_T1=False)),
     ],
     # 3 Dec: replay the live period to compare with live paper trades (live_vs_bt.py).
     "livecheck": [
