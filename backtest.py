@@ -1108,11 +1108,13 @@ PRESETS = {
         ("box-long", dict(_LIVE15, SQUEEZE_DETECTOR="box", BOX_MAX_WIDTH_ATR=2.5, BT_ONLY_SIDE="LONG")),
         ("box-to1015", dict(_LIVE15, SQUEEZE_DETECTOR="box", BOX_MAX_WIDTH_ATR=2.5, SIGNAL_END_TIME="10:15")),
         ("d1-live", dict(_DAILY)),
-        ("d1-novol", dict(_DAILY, HARD_FAIL_FACTORS=["direction", "squeeze", "adx"])),
-        ("d1-novol-noadx", dict(_DAILY, HARD_FAIL_FACTORS=["direction", "squeeze"])),
-        ("d1-novol-nogap", dict(_DAILY, HARD_FAIL_FACTORS=["direction", "squeeze", "adx"], GAP_FILTER=False)),
-        ("d1-novol-hold", dict(_DAILY, HARD_FAIL_FACTORS=["direction", "squeeze", "adx"],
-                               BT_EXIT_SAMEDAY_NO_T1=False)),
+        ("d1-norsi", dict(_DAILY, RSI_EXHAUSTION_FILTER=False)),
+        ("d1-norsi-novol", dict(_DAILY, RSI_EXHAUSTION_FILTER=False, HARD_FAIL_FACTORS=["direction", "squeeze", "adx"])),
+        ("d1-norsi-novol-noadx", dict(_DAILY, RSI_EXHAUSTION_FILTER=False, HARD_FAIL_FACTORS=["direction", "squeeze"])),
+        ("d1-norsi-novol-nogap", dict(_DAILY, RSI_EXHAUSTION_FILTER=False, HARD_FAIL_FACTORS=["direction", "squeeze", "adx"],
+                                      GAP_FILTER=False)),
+        ("d1-norsi-novol-hold", dict(_DAILY, RSI_EXHAUSTION_FILTER=False, HARD_FAIL_FACTORS=["direction", "squeeze", "adx"],
+                                     BT_EXIT_SAMEDAY_NO_T1=False)),
     ],
     # 3 Dec: replay the live period to compare with live paper trades (live_vs_bt.py).
     "livecheck": [
