@@ -327,7 +327,9 @@ class SymbolBacktest:
                 c.POS_SL_ATR_MULT, getattr(c, "POS_SL_ATR_TIMEFRAME", "60m"), c.SL_RANGE_FRACTION,
                 c.SL_HTF_ATR_MULT, getattr(c, "ATR_SL_MULT", None), getattr(c, "EQ_ATR_SL_MULT", None),
                 # 7 Dec: hard-fail set varies in the daily test
-                tuple(c.HARD_FAIL_FACTORS), getattr(c, "REQUIRE_INTRADAY_SQUEEZE", None))
+                tuple(c.HARD_FAIL_FACTORS), getattr(c, "REQUIRE_INTRADAY_SQUEEZE", None),
+                # 8 Dec: squeeze minimum length varies in the One Hour test
+                c.MIN_SQUEEZE_BARS)
 
     def _evaluate(self, i: int) -> Optional[Dict]:
         key = (i, self._filter_signature())
@@ -1115,6 +1117,15 @@ PRESETS = {
                                       GAP_FILTER=False)),
         ("d1-norsi-novol-hold", dict(_DAILY, RSI_EXHAUSTION_FILTER=False, HARD_FAIL_FACTORS=["direction", "squeeze", "adx"],
                                      BT_EXIT_SAMEDAY_NO_T1=False)),
+    ],
+    # 8 Dec (user, COFORGE 7 Dec): One Hour squeeze of 4 candles instead of 6,
+    # with and without the gap rule, on the live One Hour settings.
+    "onehourmin": [
+        ("1h-live", dict(_LIVE1H)),
+        ("1h-min5", dict(_LIVE1H, MIN_SQUEEZE_BARS=5)),
+        ("1h-min4", dict(_LIVE1H, MIN_SQUEEZE_BARS=4)),
+        ("1h-nogap", dict(_LIVE1H, GAP_FILTER=False)),
+        ("1h-min4-nogap", dict(_LIVE1H, MIN_SQUEEZE_BARS=4, GAP_FILTER=False)),
     ],
     # 3 Dec: replay the live period to compare with live paper trades (live_vs_bt.py).
     "livecheck": [
