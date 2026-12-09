@@ -40,6 +40,19 @@ BARS_PER_SESSION = {"1m": 375, "3m": 125, "5m": 75, "10m": 38,
 TF_MINUTES = {"1m": 1, "3m": 3, "5m": 5, "10m": 10, "15m": 15, "30m": 30, "60m": 60}
 
 
+def closed_only(df, timeframe: str):
+    """Rows whose bar has fully closed by now (IST)."""
+    if df is None or len(df) == 0 or timeframe not in TF_MINUTES:
+        return df
+    ts = pd.to_datetime(df["timestamp"])
+    try:
+        ts = ts.dt.tz_localize(None)
+    except TypeError:
+        pass
+    end = ts + pd.Timedelta(minutes=TF_MINUTES[timeframe])
+    return df[(end <= pd.Timestamp(now_naive())).to_numpy()]
+
+
 SESSION_OPEN = (9, 15)
 SESSION_CLOSE = (15, 30)
 
@@ -134,7 +147,11 @@ class CandleStore:
             symbol, timeframe, bars, use_futures=use_futures, from_date=from_date)
         self.api_calls_made += 1
 
-        self.write(symbol, timeframe, fresh)
+        # Kite returns the bar still forming as its last row. Never store it:
+        # it would be kept as a final candle (8 Dec: the 09:16 REST fetch stored
+        # a one-minute 09:15 bar, and the 09:20 scan used it because the
+        # stream's own 09:15 bar was partial and so the store's copy won).
+        self.write(symbol, timeframe, closed_only(fresh, timeframe))
         merged = self.read(symbol, timeframe, bars)
         self._mem[key] = merged
         if deep:
