@@ -27,6 +27,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--since", default="09:15")
     ap.add_argument("--dry", action="store_true")
+    ap.add_argument("--day", default="", help="YYYY-MM-DD (default today)")
     a = ap.parse_args()
     from kiteconnect import KiteConnect
     from config import cfg
@@ -41,11 +42,15 @@ def main():
     idx = {"NIFTY 50": 256265, "NIFTY BANK": 260105, "BANKNIFTY": 260105}
     now = now_naive()
     day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if a.day:
+        day = datetime.strptime(a.day, "%Y-%m-%d")
+        now = min(now, day.replace(hour=15, minute=30))
     hh, mm = (int(x) for x in a.since.split(":"))
     start = day.replace(hour=hh, minute=mm)
     with engine.connect() as c:
         syms = [r[0] for r in c.execute(text(
-            "SELECT DISTINCT symbol FROM candles WHERE timeframe='5m' AND timestamp >= :d"), {"d": day})]
+            "SELECT DISTINCT symbol FROM candles WHERE timeframe='5m' AND timestamp >= :d AND timestamp < :e"),
+            {"d": day, "e": day + timedelta(days=1)})]
     fixed, diffs, missing = 0, [], []
     for s in syms:
         tok = inst.get(s) or idx.get(s)
