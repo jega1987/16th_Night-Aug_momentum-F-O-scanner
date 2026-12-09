@@ -331,6 +331,32 @@ async def job_reconnect():
         await connect_feed()
 
 
+async def job_token_watch():
+    """
+    A missing Kite token is the one config error a person fixes without a
+    restart: signing in at /kite/login (on the web service) stores today's
+    token in the database. Look for it every minute and connect as soon as it
+    is there. 9 Dec: the token was stored at 08:43 but the worker stayed idle
+    until it was restarted at 10:57.
+    """
+    if state.feed_connected or not state.config_error or cfg.FEED_MODE != "kite":
+        return
+    if "access token" not in state.config_error.lower():
+        return
+    try:
+        from feed_kite import KiteFeed
+        token = await asyncio.to_thread(KiteFeed.load_token)
+    except Exception as exc:
+        logger.warning("[Kite] Token check failed: %s", exc)
+        return
+    if not token:
+        return
+    logger.info("[Kite] Today's token found (manual sign-in) - connecting")
+    state.config_error = None
+    if await connect_feed():
+        await notifier.send("Kite sign-in picked up - scanner connected.")
+
+
 # --------------------------------------------------------------------------- #
 def register_jobs():
     # Scans fire 20s after each 5-minute boundary so the candle has closed and
@@ -388,6 +414,8 @@ def register_jobs():
                       id="stream", replace_existing=True, max_instances=1)
     scheduler.add_job(job_reconnect, "interval", minutes=5,
                       id="reconnect", replace_existing=True, max_instances=1)
+    scheduler.add_job(job_token_watch, "interval", minutes=1,
+                      id="token_watch", replace_existing=True, max_instances=1)
 
 
 async def warm_up() -> None:
