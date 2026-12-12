@@ -114,16 +114,70 @@ class MarketState:
         self.b_close = d5["close"].values
         day_open = d5.groupby(ts.dt.date)["open"].transform("first").values
         self.b_day = np.sign(self.b_close - day_open)
+        # 12 Dec: NIFTY 1-hour Supertrend(10,3) direction on completed 1h bars
+        from indicators import supertrend
+        h = store.resample(d5, "60m").reset_index(drop=True)
+        self.h_done = (pd.to_datetime(h["timestamp"]) + pd.Timedelta(minutes=60)).values
+        self.h_st = supertrend(h, 10, 3.0)[1].values if len(h) > 20 else np.zeros(len(h))
+        self.daily_trend = {}          # date -> +1/-1 (prior daily close vs its EMA20)
+
+    def set_daily(self, d1: pd.DataFrame):
+        from indicators import ema
+        d1 = d1.sort_values("timestamp").reset_index(drop=True)
+        tr = np.sign(d1["close"].values - ema(d1["close"], 20).values)
+        dates = pd.to_datetime(d1["timestamp"]).dt.date.values
+        # trend known after that day's close -> applies to the NEXT session
+        self.d_dates, self.d_tr = dates, tr
 
     def at(self, close_ts) -> Dict:
         j = np.searchsorted(self.q_done, close_ts, side="right") - 1
         k = np.searchsorted(self.b_done, close_ts, side="right") - 1
+        h = np.searchsorted(self.h_done, close_ts, side="right") - 1
+        d = 0
+        if getattr(self, "d_dates", None) is not None:
+            day = pd.Timestamp(close_ts).date()
+            n = np.searchsorted(self.d_dates, day, side="left") - 1     # last session before today
+            d = int(self.d_tr[n]) if n >= 0 and not np.isnan(self.d_tr[n]) else 0
         return {"trend": int(self.q_trend[j]) if j >= 0 else 0,
                 "adx": float(self.q_adx[j]) if j >= 0 else 0.0,
-                "day": int(self.b_day[k]) if k >= 0 else 0}
+                "day": int(self.b_day[k]) if k >= 0 else 0,
+                "st1h": int(self.h_st[h]) if h >= 0 else 0,
+                "ema20d": d}
 
 
 MARKET: Optional[MarketState] = None
+
+
+class SectorIndexState:
+    """
+    Live sector_trend rule, causal: the stock's NSE sector index on its last
+    completed 15m bar - above its 15m EMA20 AND above today's open = +1,
+    below both = -1, else 0. Stocks without an index (or no data) = 0.
+    """
+
+    def __init__(self, frames: Dict[str, pd.DataFrame], symbol_index: Dict[str, str]):
+        from indicators import ema
+        self.idx = {}
+        for name, q in frames.items():
+            q = q.sort_values("timestamp").reset_index(drop=True)
+            ts = pd.to_datetime(q["timestamp"])
+            day_open = q.groupby(ts.dt.date)["open"].transform("first").values
+            c = q["close"].values
+            e = ema(q["close"], 20).values
+            tr = np.where((c > e) & (c > day_open), 1, np.where((c < e) & (c < day_open), -1, 0))
+            self.idx[name] = ((ts + pd.Timedelta(minutes=15)).values, tr)
+        self.map = symbol_index
+
+    def trend(self, symbol: str, close_ts) -> int:
+        name = self.map.get(symbol)
+        if not name or name not in self.idx:
+            return 0
+        done, tr = self.idx[name]
+        j = np.searchsorted(done, close_ts, side="right") - 1
+        return int(tr[j]) if j >= 0 else 0
+
+
+SECTOR_IDX: Optional[SectorIndexState] = None
 
 
 class VixState:
@@ -533,6 +587,20 @@ class SymbolBacktest:
                     return "market filter (NIFTY trend/ADX)"
             if getattr(cfg, "BT_DAY_FILTER", False) and m["day"] != want:
                 return "market filter (NIFTY vs day open)"
+            # 12 Dec: NIFTY direction must agree with the trade
+            mode = getattr(cfg, "BT_MKT_MODE", None)
+            if mode:
+                t["mkt_" + mode] = m.get(mode)
+                if m.get(mode, 0) != want:
+                    return f"NIFTY {mode} against entry"
+        smode = getattr(cfg, "BT_SECTOR_GATE", None)     # 'against' | 'aligned'
+        if smode and SECTOR_IDX is not None and t.get("asset") != "INDEX":
+            st = SECTOR_IDX.trend(self.symbol, close_ts)
+            t["sector_trend"] = st
+            if smode == "against" and st == -want:
+                return "sector against entry"
+            if smode == "aligned" and st != want:
+                return "sector not aligned"
         wide = getattr(cfg, "BT_WIDE_CANDLE_ATR", None)
         if wide:
             if not hasattr(self, "_atr5"):
@@ -1127,6 +1195,28 @@ PRESETS = {
         ("1h-nogap", dict(_LIVE1H, GAP_FILTER=False)),
         ("1h-min4-nogap", dict(_LIVE1H, MIN_SQUEEZE_BARS=4, GAP_FILTER=False)),
     ],
+    # 12 Dec (user): stock-selection ideas on the live settings - NIFTY direction,
+    # sector trend as a hard gate, fewer / better signals per day.
+    "selection": [
+        ("15m-live", dict(_LIVE15)),
+        ("15m-nifty-ema15", dict(_LIVE15, BT_MKT_MODE="trend")),
+        ("15m-nifty-st1h", dict(_LIVE15, BT_MKT_MODE="st1h")),
+        ("15m-nifty-ema20d", dict(_LIVE15, BT_MKT_MODE="ema20d")),
+        ("15m-sector-against", dict(_LIVE15, BT_SECTOR_GATE="against")),
+        ("15m-sector-aligned", dict(_LIVE15, BT_SECTOR_GATE="aligned")),
+        ("15m-top2", dict(_LIVE15, MAX_SIGNALS_PER_DAY=2)),
+        ("15m-top3", dict(_LIVE15, MAX_SIGNALS_PER_DAY=3)),
+        ("15m-score85", dict(_LIVE15, EQ_MIN_COMPOSITE=0.85, MIN_COMPOSITE=0.80)),
+        ("1h-live", dict(_LIVE1H)),
+        ("1h-nifty-ema15", dict(_LIVE1H, BT_MKT_MODE="trend")),
+        ("1h-nifty-st1h", dict(_LIVE1H, BT_MKT_MODE="st1h")),
+        ("1h-nifty-ema20d", dict(_LIVE1H, BT_MKT_MODE="ema20d")),
+        ("1h-sector-against", dict(_LIVE1H, BT_SECTOR_GATE="against")),
+        ("1h-sector-aligned", dict(_LIVE1H, BT_SECTOR_GATE="aligned")),
+        ("1h-top2", dict(_LIVE1H, MAX_SIGNALS_PER_DAY=2)),
+        ("1h-top3", dict(_LIVE1H, MAX_SIGNALS_PER_DAY=3)),
+        ("1h-score80", dict(_LIVE1H, EQ_MIN_COMPOSITE=0.80, MIN_COMPOSITE=0.75)),
+    ],
     # 3 Dec: replay the live period to compare with live paper trades (live_vs_bt.py).
     "livecheck": [
         ("15m-live", {"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60,
@@ -1310,8 +1400,52 @@ def main(argv=None) -> int:
         if len(nifty) > 100:
             MARKET = MarketState(nifty, CandleStore.__new__(CandleStore))
             logger.info("Market context: NIFTY 50, %d bars", len(nifty))
+            try:
+                from sqlalchemy import text as _t
+                with engine.connect() as _c:
+                    _d1 = pd.read_sql(_t("SELECT timestamp, close FROM hist_candles WHERE symbol = 'NIFTY 50' "
+                                         "AND timeframe = '1d' ORDER BY timestamp"), _c)
+                if len(_d1) > 30:
+                    MARKET.set_daily(_d1)
+                    logger.info("Market context: NIFTY daily, %d closes", len(_d1))
+            except Exception as exc:
+                logger.warning("NIFTY daily unavailable: %s", exc)
     except Exception as exc:
         logger.warning("Market context unavailable: %s", exc)
+    global SECTOR_IDX
+    try:
+        import sector_trend as _st
+        import sectors as _sec
+        from sqlalchemy import text as _t2
+        with engine.connect() as _c:
+            have = {r[0] for r in _c.execute(_t2(
+                "SELECT DISTINCT symbol FROM hist_candles WHERE timeframe = '15m' AND symbol LIKE 'NIFTY %'"))}
+        industries = _sec.load()
+        sym_idx = {}
+        for sym, ind in industries.items():
+            if sym.upper() in _st.BANKS:
+                cands = ["NIFTY BANK"]
+            else:
+                cands = _st.INDUSTRY_INDEX.get((ind or "").strip().lower()) or []
+            for c_ in cands:
+                if c_ in have:
+                    sym_idx[sym.upper()] = c_
+                    break
+        for b in _st.BANKS:
+            if "NIFTY BANK" in have:
+                sym_idx[b] = "NIFTY BANK"
+        names = sorted(set(sym_idx.values()))
+        frames = {}
+        with engine.connect() as _c:
+            for n_ in names:
+                frames[n_] = pd.read_sql(_t2("SELECT timestamp, open, high, low, close FROM hist_candles "
+                                             "WHERE symbol = :s AND timeframe = '15m' ORDER BY timestamp"),
+                                         _c, params={"s": n_})
+        if frames:
+            SECTOR_IDX = SectorIndexState(frames, sym_idx)
+            logger.info("Sector indices: %d (%s), %d stocks mapped", len(frames), ", ".join(names), len(sym_idx))
+    except Exception as exc:
+        logger.warning("Sector indices unavailable: %s", exc)
     global VIX, SECTOR_MAP
     try:
         from sqlalchemy import text as _text
