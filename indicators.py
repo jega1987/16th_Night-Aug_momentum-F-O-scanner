@@ -4,7 +4,7 @@ these is unit-testable offline against synthetic candles.
 
 Expected columns: timestamp, open, high, low, close, volume
 """
-from typing import List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -370,3 +370,116 @@ def breakout_states(q: pd.DataFrame, d5: pd.DataFrame, in_sqz: pd.Series, durati
         out["hi"][i], out["lo"][i] = hi, lo
         out["coil_start"][i], out["coil_bars"][i] = s, dur[e]
     return pd.DataFrame(out)
+
+
+# --------------------------------------------------------------------------- #
+# 13 Dec 2026 review gates. Shared by the live scanner and the backtest, so
+# both compute exactly the same numbers.
+# --------------------------------------------------------------------------- #
+def linreg(series: pd.Series, length: int) -> pd.Series:
+    """
+    Pine's linreg(source, length, 0): the least-squares line through the last
+    `length` values, read at the newest one. NaN until `length` values exist
+    or while the window holds a NaN. Rolling sums, so O(n).
+    """
+    y = pd.to_numeric(series, errors="coerce").astype(float).reset_index(drop=True)
+    n = int(length)
+    pos = pd.Series(np.arange(len(y), dtype=float))
+    sum_y = y.rolling(n).sum()
+    sum_py = (y * pos).rolling(n).sum()
+    sum_xy = sum_py - (pos - (n - 1)) * sum_y        # x = 0 (oldest) .. n-1 (newest)
+    sx = n * (n - 1) / 2.0
+    sxx = (n - 1) * n * (2 * n - 1) / 6.0
+    slope = (n * sum_xy - sx * sum_y) / (n * sxx - sx * sx)
+    out = (sum_y - slope * sx) / n + slope * (n - 1)
+    out.index = series.index
+    return out
+
+
+def squeeze_momentum(df: pd.DataFrame, length: int = 20) -> pd.Series:
+    """
+    LazyBear's Squeeze Momentum value (the histogram):
+        linreg(close - avg(avg(highest(high, n), lowest(low, n)), sma(close, n)), n, 0)
+    Above zero: price sits above the middle of its recent range and average.
+    """
+    hh = df["high"].rolling(length).max()
+    ll = df["low"].rolling(length).min()
+    mid = ((hh + ll) / 2.0 + df["close"].rolling(length).mean()) / 2.0
+    return linreg(df["close"] - mid, length)
+
+
+def slot_volume_baseline(hist: pd.DataFrame, ts, days: int, min_days: int) -> Optional[float]:
+    """
+    Average volume of the 5-minute slot that starts at `ts` over the last
+    `days` earlier sessions in `hist` (zero-volume bars ignored). None with
+    fewer than `min_days` readings. The same-slot volume baseline used by the
+    live scanner and the backtest.
+    """
+    if hist is None or len(hist) == 0:
+        return None
+    ts = pd.Timestamp(ts)
+    stamps = pd.to_datetime(hist["timestamp"])
+    same = hist[(stamps.dt.hour == ts.hour) & (stamps.dt.minute == ts.minute)
+                & (stamps.dt.normalize() < ts.normalize())]
+    vols = pd.to_numeric(same["volume"], errors="coerce").dropna()
+    vols = vols[vols > 0].tail(days)
+    if len(vols) < min_days:
+        return None
+    return float(vols.mean())
+
+
+def in_play_stats(hist: pd.DataFrame, ts, days: int = 14, min_days: int = 10,
+                  atr_len: int = 14) -> Optional[Dict]:
+    """
+    'Stock in play' numbers for the 5-minute bar that starts at `ts`. `hist`
+    is 5-minute bars up to and including that bar; only that bar's session and
+    the earlier sessions are read, so extra history changes nothing.
+
+      rvol_day  today's volume from the open up to this bar, divided by the
+                average volume from the open up to the same slot over the last
+                `days` earlier sessions (sessions without volume skipped)
+      move_atr  |this bar's close - previous session close| / daily ATR, the
+                simple mean of the last `atr_len` daily true ranges, daily bars
+                built from the 5-minute bars of earlier sessions
+
+    None when today's bars, `min_days` earlier sessions or `atr_len` + 1 daily
+    bars are missing, or there is no volume (cash indices).
+    """
+    if hist is None or len(hist) == 0:
+        return None
+    ts = pd.Timestamp(ts)
+    stamps = pd.to_datetime(hist["timestamp"]).reset_index(drop=True)
+    vol = pd.to_numeric(hist["volume"], errors="coerce").fillna(0.0).reset_index(drop=True)
+    dates = stamps.dt.normalize()
+    minute = stamps.dt.hour * 60 + stamps.dt.minute
+    day, slot = ts.normalize(), ts.hour * 60 + ts.minute
+
+    today = (dates == day) & (stamps <= ts)
+    if not today.any():
+        return None
+    cum_today = float(vol[today].sum())
+    earlier = dates < day
+    upto_mask = earlier & (minute <= slot)
+    upto = vol[upto_mask].groupby(dates[upto_mask]).sum()
+    upto = upto[upto > 0].tail(days)
+    if len(upto) < min_days or cum_today <= 0:
+        return None
+    base = float(upto.mean())
+
+    px = pd.DataFrame({"d": dates,
+                       "high": pd.to_numeric(hist["high"], errors="coerce").values,
+                       "low": pd.to_numeric(hist["low"], errors="coerce").values,
+                       "close": pd.to_numeric(hist["close"], errors="coerce").values})
+    daily = (px[earlier].groupby("d", sort=True)
+             .agg(high=("high", "max"), low=("low", "min"), close=("close", "last"))
+             .tail(atr_len + 1).reset_index(drop=True))
+    if len(daily) < atr_len + 1:
+        return None
+    daily_atr = float(true_range(daily).iloc[1:].mean())   # each TR has its previous close
+    if not daily_atr > 0 or not base > 0:
+        return None
+    close_now = float(px.loc[today, "close"].iloc[-1])
+    prev_close = float(daily["close"].iloc[-1])
+    return {"rvol_day": round(cum_today / base, 3),
+            "move_atr": round(abs(close_now - prev_close) / daily_atr, 3),
+            "sessions": int(len(upto))}

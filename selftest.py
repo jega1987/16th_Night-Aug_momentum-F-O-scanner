@@ -86,6 +86,191 @@ def build_textbook_setup(side: str = "LONG", seed: int = 11, coil: int = 20,
     return out
 
 
+class _cfg_set:
+    """Temporarily set config attributes; restores them on exit."""
+
+    def __init__(self, **changes):
+        self.changes, self.saved = changes, {}
+
+    def __enter__(self):
+        for k, v in self.changes.items():
+            self.saved[k] = getattr(cfg, k)
+            setattr(cfg, k, v)
+
+    def __exit__(self, *exc):
+        for k, v in self.saved.items():
+            setattr(cfg, k, v)
+
+
+def _sessions(n_days: int, today_vol_mult: float = 2.0, today_bars: int = 30,
+              today_jump: float = 4.0) -> "pd.DataFrame":
+    """
+    n_days earlier sessions of 75 five-minute bars (volume 1,000 a bar, price
+    flat at 100 + day, high/low +-1 -> daily true range 2), then `today_bars`
+    bars of today at today_vol_mult x the volume and price prev close + jump.
+    """
+    from datetime import timedelta
+    rows, day0 = [], datetime(2026, 11, 2)
+    d, made = 0, 0
+    while made < n_days:
+        day = day0 + timedelta(days=d)
+        d += 1
+        if day.weekday() >= 5:
+            continue
+        p = 100.0 + made
+        for k in range(75):
+            rows.append([day + timedelta(hours=9, minutes=15 + 5 * k), p, p + 1, p - 1, p, 1000.0])
+        made += 1
+    today = day0 + timedelta(days=d)
+    while today.weekday() >= 5:
+        today += timedelta(days=1)
+    p = 100.0 + (made - 1) + today_jump
+    for k in range(today_bars):
+        rows.append([today + timedelta(hours=9, minutes=15 + 5 * k), p, p + 1, p - 1, p,
+                     1000.0 * today_vol_mult])
+    return pd.DataFrame(rows, columns=["timestamp", "open", "high", "low", "close", "volume"])
+
+
+def check_dec13_gates() -> int:
+    """13 Dec 2026 switches: all off by default, each blocks what it should."""
+    import types
+
+    import numpy as np
+
+    import scanner as scanner_mod
+    from backtest import SymbolBacktest
+    from indicators import in_play_stats, linreg, slot_volume_baseline, squeeze_momentum
+
+    failures = 0
+    print()
+    print("=" * 66)
+    print("13 DEC GATES  (OI neutral, slot volume, in play, squeeze momentum, extension)")
+    print("=" * 66)
+    fe = FilterEngine(cfg)
+
+    failures += not check("all new switches are off by default",
+                          not cfg.OI_SCORE_NEUTRAL and not cfg.VOLUME_BASELINE_ALL_DAY
+                          and not cfg.IN_PLAY_FILTER and cfg.SQZ_MOM_MODE == "off"
+                          and cfg.EXT_MAX_ATR == 0 and cfg.EXT_MAX_BAR_ATR == 0
+                          and cfg.ONEHOUR_MIN_SQUEEZE_BARS == 0)
+
+    # --- linreg / squeeze momentum ---
+    rng = np.random.default_rng(3)
+    s = pd.Series(np.cumsum(rng.normal(0, 1, 120)) + 100)
+    lr = linreg(s, 20)
+    x = np.arange(20)
+    ref = np.array([np.polyval(np.polyfit(x, s.iloc[k - 19:k + 1].to_numpy(), 1), 19)
+                    for k in range(19, 120)])
+    err = float(np.max(np.abs(lr.iloc[19:].to_numpy() - ref)))
+    failures += not check("linreg equals a least-squares fit at the newest bar",
+                          err < 1e-6 and bool(lr.iloc[:19].isna().all()), f"max error {err:.1e}")
+    close = pd.Series(np.linspace(100, 130, 80))
+    up = pd.DataFrame({"high": close + 1, "low": close - 1, "close": close})
+    dn = up.iloc[::-1].reset_index(drop=True)
+    m_up, m_dn = float(squeeze_momentum(up, 20).iloc[-1]), float(squeeze_momentum(dn, 20).iloc[-1])
+    failures += not check("squeeze momentum > 0 rising, < 0 falling", m_up > 0 > m_dn,
+                          f"{m_up:.2f} / {m_dn:.2f}")
+
+    # --- in-play numbers and the same-slot baseline ---
+    h = _sessions(20)
+    ts = h["timestamp"].iloc[-1]
+    ip = in_play_stats(h, ts, 14, 10)
+    failures += not check("in-play: RVOL and move in daily ATRs",
+                          ip is not None and abs(ip["rvol_day"] - 2.0) < 1e-9
+                          and abs(ip["move_atr"] - 2.0) < 1e-9 and ip["sessions"] == 14, str(ip))
+    failures += not check("in-play: same answer with less history (deterministic)",
+                          in_play_stats(h.iloc[-(75 * 16 + 30):], ts, 14, 10) == ip)
+    failures += not check("in-play: None with too few earlier sessions",
+                          in_play_stats(_sessions(6), _sessions(6)["timestamp"].iloc[-1], 14, 10) is None)
+    earlier = h[h["timestamp"].dt.normalize() < ts.normalize()]
+    noon = earlier["timestamp"].iloc[-75 + 36]                      # 12:15, last earlier session
+    failures += not check("same-slot baseline uses earlier sessions only",
+                          slot_volume_baseline(h, ts, 10, 5) == 1000.0      # today's 2x bars excluded
+                          and slot_volume_baseline(h, noon, 10, 5) == 1000.0
+                          and slot_volume_baseline(h.iloc[:36], h["timestamp"].iloc[35], 10, 5) is None)
+
+    # --- the gates on the textbook breakout (non-hybrid: ATR of the 5m frame) ---
+    book = build_textbook_setup("LONG")
+    base_res = fe.apply_all(book)
+    ext = base_res.meta.get("extension_atr")
+    failures += not check("defaults: textbook LONG still passes, extension recorded",
+                          base_res.passed and ext is not None and ext > 0.3,
+                          f"{base_res.reason}, extension {ext} ATR")
+    with _cfg_set(EXT_MAX_ATR=0.3):
+        r = fe.apply_all(book)
+    failures += not check("gate 5: extension cap 0.3 blocks a 1.8-ATR breakout",
+                          not r.passed and r.reason.startswith("Breakout already"), r.reason)
+    with _cfg_set(EXT_MAX_ATR=5.0):
+        r = fe.apply_all(book)
+    failures += not check("gate 5: a wide cap lets it through", r.passed, r.reason)
+    with _cfg_set(EXT_MAX_BAR_ATR=0.5):
+        r = fe.apply_all(book)
+    failures += not check("gate 5: candle-size cap blocks a wide candle",
+                          not r.passed and r.reason.startswith("Breakout candle"), r.reason)
+    with _cfg_set(SQZ_MOM_MODE="sign"):
+        r_long, r_short = fe.apply_all(book), fe.apply_all(build_textbook_setup("SHORT"))
+    failures += not check("gate 3: momentum agrees with both textbook breakouts",
+                          r_long.passed and r_short.passed
+                          and r_long.meta.get("sqz_mom", 0) > 0 > r_short.meta.get("sqz_mom", 0),
+                          f"{r_long.meta.get('sqz_mom')} / {r_short.meta.get('sqz_mom')}")
+    with _cfg_set(SQZ_MOM_MODE="rising"):
+        g_against = fe._review_gates({"sqz_mom": -1.0, "sqz_mom_prev": -2.0}, "LONG", "RELIANCE")
+        g_fading = fe._review_gates({"sqz_mom": 2.0, "sqz_mom_prev": 3.0}, "LONG", "RELIANCE")
+        g_ok = fe._review_gates({"sqz_mom": -3.0, "sqz_mom_prev": -2.0}, "SHORT", "RELIANCE")
+    failures += not check("gate 3: blocks momentum against the trade or fading",
+                          bool(g_against) and bool(g_fading) and g_ok is None,
+                          f"{g_against} | {g_fading}")
+    with _cfg_set(IN_PLAY_FILTER=True):
+        r_none = fe.apply_all(book)
+        r_cold = fe.apply_all(book, in_play={"rvol_day": 1.0, "move_atr": 1.0})
+        r_hot = fe.apply_all(book, in_play={"rvol_day": 2.2, "move_atr": 0.9})
+        idx = fe._review_gates({}, "LONG", "NIFTY 50")
+    failures += not check("gate 2: needs the numbers, blocks low RVOL, passes a stock in play",
+                          not r_none.passed and not r_cold.passed and r_hot.passed
+                          and r_hot.meta.get("rvol_day") == 2.2,
+                          f"{r_none.reason} | {r_cold.reason} | {r_hot.reason}")
+    failures += not check("gate 2: indices are never checked", idx is None, str(idx))
+
+    # --- OI neutral (live/backtest parity) ---
+    with _cfg_set(USE_OI_FILTER=True):
+        live_oi = fe._score_oi({"change_pct": 3.0}, "LONG")
+        with _cfg_set(OI_SCORE_NEUTRAL=True):
+            neutral_up = fe._score_oi({"change_pct": 3.0}, "LONG")
+            neutral_dn = fe._score_oi({"change_pct": -3.0}, "LONG")
+    failures += not check("OI neutral: scores 0.5 like the backtest",
+                          live_oi == 1.0 and neutral_up == 0.5 and neutral_dn == 0.5)
+
+    # --- gate 1: same-slot baseline all day (backtest path, same function as live) ---
+    stub = types.SimpleNamespace(cfg=cfg, d5=h.reset_index(drop=True), symbol="RELIANCE")
+    i_noon = int(h.index[h["timestamp"] == noon][0])                # 12:15, 19 sessions of history
+    with _cfg_set(OPEN_VOLUME_BASELINE=False, VOLUME_BASELINE_ALL_DAY=False):
+        off = SymbolBacktest._baseline(stub, i_noon)
+    with _cfg_set(OPEN_VOLUME_BASELINE=True, VOLUME_BASELINE_ALL_DAY=False):
+        opening_only = SymbolBacktest._baseline(stub, i_noon)
+    with _cfg_set(OPEN_VOLUME_BASELINE=False, VOLUME_BASELINE_ALL_DAY=True):
+        all_day = SymbolBacktest._baseline(stub, i_noon)
+    failures += not check("gate 1: midday bars get the same-slot baseline only when switched on",
+                          off is None and opening_only is None and all_day == 1000.0,
+                          f"{off} / {opening_only} / {all_day}")
+
+    # --- backtest cache key and One Hour override ---
+    sig0 = SymbolBacktest._filter_signature(stub)
+    with _cfg_set(EXT_MAX_ATR=0.5):
+        sig1 = SymbolBacktest._filter_signature(stub)
+    with _cfg_set(MIN_SQUEEZE_BARS=cfg.MIN_SQUEEZE_BARS + 2):
+        sig2 = SymbolBacktest._filter_signature(stub)
+    failures += not check("backtest cache key changes with the new switches and coil length",
+                          sig0 != sig1 and sig0 != sig2)
+    before = cfg.MIN_SQUEEZE_BARS
+    with _cfg_set(ONEHOUR_MIN_SQUEEZE_BARS=before + 3):
+        with scanner_mod.one_hour_rules():
+            inside = cfg.MIN_SQUEEZE_BARS
+    failures += not check("ONEHOUR_MIN_SQUEEZE_BARS applies to the One Hour track only",
+                          inside == before + 3 and cfg.MIN_SQUEEZE_BARS == before,
+                          f"inside {inside}, after {cfg.MIN_SQUEEZE_BARS}")
+    return failures
+
+
 async def main() -> int:
     failures = 0
     init_db()
@@ -588,6 +773,8 @@ async def main() -> int:
     updates = await engine.manage_open_positions(feed)
     print(f"        manage_open_positions touched {len(updates)} position(s)")
     print(f"        daily stats: {engine.daily_stats()}")
+
+    failures += check_dec13_gates()
 
     print()
     print("=" * 66)

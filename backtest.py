@@ -350,20 +350,30 @@ class SymbolBacktest:
 
     # ---------------- opening-volume baseline ---------------- #
     def _baseline(self, i: int) -> Optional[float]:
+        from indicators import slot_volume_baseline
         cfg = self.cfg
-        if not cfg.OPEN_VOLUME_BASELINE:
+        if not (cfg.OPEN_VOLUME_BASELINE or getattr(cfg, "VOLUME_BASELINE_ALL_DAY", False)):
             return None
         ts = pd.Timestamp(self.d5["timestamp"].iloc[i])
-        hh, mm = (int(x) for x in cfg.OPEN_BASELINE_UNTIL.split(":")[:2])
-        if (ts.hour, ts.minute) >= (hh, mm):
-            return None
+        if not getattr(cfg, "VOLUME_BASELINE_ALL_DAY", False):
+            hh, mm = (int(x) for x in cfg.OPEN_BASELINE_UNTIL.split(":")[:2])
+            if (ts.hour, ts.minute) >= (hh, mm):
+                return None
         hist = self.d5.iloc[max(0, i - 75 * (cfg.OPEN_BASELINE_DAYS + 2)):i]
-        st = pd.to_datetime(hist["timestamp"])
-        same = hist[(st.dt.hour == ts.hour) & (st.dt.minute == ts.minute)
-                    & (st.dt.normalize() < ts.normalize())]
-        vols = pd.to_numeric(same["volume"], errors="coerce").dropna()
-        vols = vols[vols > 0].tail(cfg.OPEN_BASELINE_DAYS)
-        return float(vols.mean()) if len(vols) >= cfg.OPEN_BASELINE_MIN_DAYS else None
+        # Same function the live scanner uses.
+        return slot_volume_baseline(hist, ts, cfg.OPEN_BASELINE_DAYS, cfg.OPEN_BASELINE_MIN_DAYS)
+
+    # ---------------- stocks in play (gate 2, 13 Dec 2026) ---------------- #
+    def _in_play(self, i: int) -> Optional[Dict]:
+        """indicators.in_play_stats() for bar i, from the bars up to i - the
+        same function and the same inputs as the live scanner's."""
+        from indicators import in_play_stats
+        cfg = self.cfg
+        if not getattr(cfg, "IN_PLAY_FILTER", False) or cfg.is_index(self.symbol):
+            return None
+        sessions = max(cfg.IN_PLAY_DAYS, 15) + 3
+        hist = self.d5.iloc[max(0, i - 75 * sessions):i + 1]
+        return in_play_stats(hist, self.d5["timestamp"].iloc[i], cfg.IN_PLAY_DAYS, cfg.IN_PLAY_MIN_DAYS)
 
     # ---------------- full evaluation of one candidate ---------------- #
     def _filter_signature(self):
@@ -383,7 +393,16 @@ class SymbolBacktest:
                 # 7 Dec: hard-fail set varies in the daily test
                 tuple(c.HARD_FAIL_FACTORS), getattr(c, "REQUIRE_INTRADAY_SQUEEZE", None),
                 # 8 Dec: squeeze minimum length varies in the One Hour test
-                c.MIN_SQUEEZE_BARS)
+                c.MIN_SQUEEZE_BARS,
+                # 13 Dec: review switches, and the coil / baseline settings they
+                # sit next to, all read inside apply_all()
+                c.MAX_BARS_SINCE_FIRE, c.SQUEEZE_RANGE_MAX_BARS, c.OPEN_BASELINE_UNTIL,
+                c.OPEN_BASELINE_DAYS, c.OPEN_BASELINE_MIN_DAYS,
+                getattr(c, "OI_SCORE_NEUTRAL", False), getattr(c, "VOLUME_BASELINE_ALL_DAY", False),
+                getattr(c, "IN_PLAY_FILTER", False), getattr(c, "IN_PLAY_MIN_RVOL", None),
+                getattr(c, "IN_PLAY_MIN_MOVE_ATR", None), getattr(c, "IN_PLAY_DAYS", None),
+                getattr(c, "IN_PLAY_MIN_DAYS", None), getattr(c, "SQZ_MOM_MODE", "off"),
+                getattr(c, "EXT_MAX_ATR", 0.0), getattr(c, "EXT_MAX_BAR_ATR", 0.0))
 
     def _evaluate(self, i: int) -> Optional[Dict]:
         key = (i, self._filter_signature())
@@ -411,7 +430,7 @@ class SymbolBacktest:
         htf = ctx["htf"]
         res = self.filters.apply_all(window, htf=htf, oi={"change_pct": 0.0},
                                      symbol=self.symbol, sqz_df=sqz_df,
-                                     vol_baseline=self._baseline(i))
+                                     vol_baseline=self._baseline(i), in_play=self._in_play(i))
         if not res.passed:
             import re
             key = re.sub(r"[-+]?\d[\d.,]*", "#", (res.reason or "rejected")).split(" (")[0][:48]
@@ -1242,6 +1261,39 @@ PRESETS = {
         ("1h-sector-st1h", dict(_LIVE1H, BT_SECTOR_GATE="against", BT_MKT_MODE="st1h")),
         ("1h-sector-sc80", dict(_LIVE1H, BT_SECTOR_GATE="against", EQ_MIN_COMPOSITE=0.80,
                                 MIN_COMPOSITE=0.75)),
+    ],
+    # 13 Dec review of the live ledger (30 Oct-11 Dec): one new switch at a time
+    # on top of the live rules, each with its own baseline row. Not here:
+    # OI_SCORE_NEUTRAL - the backtest already scores OI as 0.5; that switch is
+    # for LIVE, to make it take the trades this backtest tests. Note: with OI at
+    # 0.5 the only stock scores above 0.75 are 0.7875 and 0.9125, so EQ score
+    # thresholds 0.80, 0.85 and 0.90 select the same trades here.
+    "dec13": [
+        ("15m-live", dict(_LIVE15)),
+        ("15m-g1-slotvol", dict(_LIVE15, VOLUME_BASELINE_ALL_DAY=True)),
+        ("15m-g2-inplay", dict(_LIVE15, IN_PLAY_FILTER=True)),
+        ("15m-g3-mom-sign", dict(_LIVE15, SQZ_MOM_MODE="sign")),
+        ("15m-g3-mom-rising", dict(_LIVE15, SQZ_MOM_MODE="rising")),
+        ("15m-g4-coil8", dict(_LIVE15, MIN_SQUEEZE_BARS=8)),
+        ("15m-g4-coil10", dict(_LIVE15, MIN_SQUEEZE_BARS=10)),
+        ("15m-g4-coil12", dict(_LIVE15, MIN_SQUEEZE_BARS=12)),
+        ("15m-g5-ext0.3", dict(_LIVE15, EXT_MAX_ATR=0.3)),
+        ("15m-g5-ext0.5", dict(_LIVE15, EXT_MAX_ATR=0.5)),
+        ("15m-g5-ext0.8", dict(_LIVE15, EXT_MAX_ATR=0.8)),
+        ("15m-g5-bar2", dict(_LIVE15, EXT_MAX_BAR_ATR=2.0)),
+    ],
+    # Same switches on the One Hour track (gate 4 left out: longer coils did not
+    # help the live 1H trades; add MIN_SQUEEZE_BARS variants here to check).
+    "dec13-1h": [
+        ("1h-live", dict(_LIVE1H)),
+        ("1h-g1-slotvol", dict(_LIVE1H, VOLUME_BASELINE_ALL_DAY=True)),
+        ("1h-g2-inplay", dict(_LIVE1H, IN_PLAY_FILTER=True)),
+        ("1h-g3-mom-sign", dict(_LIVE1H, SQZ_MOM_MODE="sign")),
+        ("1h-g3-mom-rising", dict(_LIVE1H, SQZ_MOM_MODE="rising")),
+        ("1h-g5-ext0.3", dict(_LIVE1H, EXT_MAX_ATR=0.3)),
+        ("1h-g5-ext0.5", dict(_LIVE1H, EXT_MAX_ATR=0.5)),
+        ("1h-g5-ext0.8", dict(_LIVE1H, EXT_MAX_ATR=0.8)),
+        ("1h-g5-bar2", dict(_LIVE1H, EXT_MAX_BAR_ATR=2.0)),
     ],
     # 3 Dec: replay the live period to compare with live paper trades (live_vs_bt.py).
     "livecheck": [

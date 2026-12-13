@@ -232,6 +232,50 @@ class StrategyConfig:
     OPEN_BASELINE_UNTIL: str = os.getenv("OPEN_BASELINE_UNTIL", "09:45")
     OPEN_BASELINE_DAYS: int = _int("OPEN_BASELINE_DAYS", 10)
     OPEN_BASELINE_MIN_DAYS: int = _int("OPEN_BASELINE_MIN_DAYS", 5)
+
+    # ---------- 13 Dec 2026 review: switches to test (all off = no change) ----------
+    # Live/backtest parity. The backtest has no open-interest history and scores
+    # OI as neutral (0.5), so a stock can only clear 0.75 there with RSI +
+    # structure + sweep. Live, rising OI can stand in for the sweep: 100 of 126
+    # live stock trades (30 Oct-11 Dec) scored 0.800 that way, a combination the
+    # backtest rejects (0.7125). True = score OI as 0.5 live too, so live picks
+    # the trades the backtest tested. OI is still read and logged (oi_change_pct).
+    OI_SCORE_NEUTRAL: bool = _bool("OI_SCORE_NEUTRAL", False)
+    # Gate 1 - same-slot volume baseline for the WHOLE session, not only before
+    # OPEN_BASELINE_UNTIL: a bar's volume is compared with the same 5-minute slot
+    # averaged over the last OPEN_BASELINE_DAYS sessions. The 20-bar average
+    # spans the lunch lull, so afternoon bars clear it easily (median 5.2x after
+    # 14:00 in the live trades). Threshold stays VOLUME_MULT / EQ_VOLUME_MULT.
+    # Works with or without OPEN_VOLUME_BASELINE.
+    VOLUME_BASELINE_ALL_DAY: bool = _bool("VOLUME_BASELINE_ALL_DAY", False)
+    # Gate 2 - stocks in play (stocks only, indices are never checked):
+    #   rvol_day = volume from the open to this bar / average volume from the
+    #              open to the same slot over the last IN_PLAY_DAYS sessions
+    #   move_atr = |close - previous session close| / daily ATR(14), daily bars
+    #              built from the 5-minute history (simple mean of 14 true ranges)
+    # The setup needs rvol_day >= IN_PLAY_MIN_RVOL and move_atr >=
+    # IN_PLAY_MIN_MOVE_ATR. Too little history = rejected (same in the backtest).
+    IN_PLAY_FILTER: bool = _bool("IN_PLAY_FILTER", False)
+    IN_PLAY_MIN_RVOL: float = _float("IN_PLAY_MIN_RVOL", 1.5)
+    IN_PLAY_MIN_MOVE_ATR: float = _float("IN_PLAY_MIN_MOVE_ATR", 0.5)
+    IN_PLAY_DAYS: int = _int("IN_PLAY_DAYS", 14)
+    IN_PLAY_MIN_DAYS: int = _int("IN_PLAY_MIN_DAYS", 10)
+    # Gate 3 - squeeze momentum (LazyBear's histogram) on the squeeze timeframe,
+    # last completed bar: mom = linreg(close - avg(avg(highest(high,n),
+    # lowest(low,n)), sma(close,n)), n, 0) with n = KC_LENGTH.
+    #   "off"    - not checked (default)
+    #   "sign"   - LONG needs mom > 0, SHORT needs mom < 0
+    #   "rising" - as "sign", and mom moved further that way than the bar before
+    SQZ_MOM_MODE: str = os.getenv("SQZ_MOM_MODE", "off").strip().lower()
+    # Gate 5 - don't chase. ATR here is ATR(ATR_LENGTH) of the HTF (15-minute)
+    # bars, the same atr_htf the stop placement uses. 0 = off.
+    #   EXT_MAX_ATR     - skip when the breakout close is more than this many
+    #                     ATRs beyond the coil range (live: median 0.74; within
+    #                     0.3 ATR +0.25R/trade vs beyond 0.3 -0.16R/trade)
+    #   EXT_MAX_BAR_ATR - skip when the breakout candle's high-low range is more
+    #                     than this many ATRs (live: > 2 ATR, -0.39R/trade)
+    EXT_MAX_ATR: float = _float("EXT_MAX_ATR", 0.0)
+    EXT_MAX_BAR_ATR: float = _float("EXT_MAX_BAR_ATR", 0.0)
     # RSI exhaustion cap: no LONG above RSI_LONG_MAX, no SHORT below RSI_SHORT_MIN.
     RSI_EXHAUSTION_FILTER: bool = _bool("RSI_EXHAUSTION_FILTER", False)
     RSI_LONG_MAX: float = _float("RSI_LONG_MAX", 75.0)
@@ -383,6 +427,10 @@ class StrategyConfig:
     # Coil memory for the One Hour track, in 1-hour bars after the squeeze
     # ends (7 = about one session). 0 = same as COIL_MEMORY_BARS. (14 Nov 2026)
     ONEHOUR_COIL_MEMORY_BARS: int = _int("ONEHOUR_COIL_MEMORY_BARS", 7)
+    # Minimum coil length for the One Hour track, in 1-hour bars. 0 = same as
+    # MIN_SQUEEZE_BARS. Lets MIN_SQUEEZE_BARS change for the 15m track only
+    # (gate 4, 13 Dec 2026: longer coils helped the live 15m trades, not 1H).
+    ONEHOUR_MIN_SQUEEZE_BARS: int = _int("ONEHOUR_MIN_SQUEEZE_BARS", 0)
     # One Hour track: RSI exhaustion cap (no LONG > 75 / SHORT < 25). Off from
     # 18 Nov (user OK): 1-year backtest 1h cap off +33.6R / P(loss) 2% vs cap on
     # +18.2R / 8%. The 15m live scanner keeps RSI_EXHAUSTION_FILTER as set.
@@ -538,6 +586,8 @@ class StrategyConfig:
             self.TARGET_MODE = "risk"
         if self.SIZING_MODE not in ("notional", "risk"):
             self.SIZING_MODE = "notional"
+        if self.SQZ_MOM_MODE not in ("off", "sign", "rising"):
+            self.SQZ_MOM_MODE = "off"
         # Three ascending target multiples, or the default.
         if len(self.TARGET_R_MULTS) != 3 or any(m <= 0 for m in self.TARGET_R_MULTS) \
                 or self.TARGET_R_MULTS != sorted(self.TARGET_R_MULTS):

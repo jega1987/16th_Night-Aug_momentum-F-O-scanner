@@ -30,13 +30,17 @@ def one_hour_rules():
       - coil memory ONEHOUR_COIL_MEMORY_BARS (7 = ~1 session after the squeeze
         ends, not 26 hours = ~4 days) and enough 5m bars replayed to see every
         break inside it - stops stale coils like SONACOMS 9 Nov (C2, 14 Nov);
-      - RSI exhaustion cap off unless ONEHOUR_RSI_CAP (18 Nov, RSI backtest).
+      - RSI exhaustion cap off unless ONEHOUR_RSI_CAP (18 Nov, RSI backtest);
+      - minimum coil length ONEHOUR_MIN_SQUEEZE_BARS when set, so
+        MIN_SQUEEZE_BARS can change for the 15m track only (13 Dec).
     """
     changes = {"REQUIRE_INTRADAY_SQUEEZE": False,
                "COIL_MEMORY_BARS": cfg.ONEHOUR_COIL_MEMORY_BARS or cfg.COIL_MEMORY_BARS,
                "FIRST_BREAK_FULL_MEMORY": True}
     if not cfg.ONEHOUR_RSI_CAP:
         changes["RSI_EXHAUSTION_FILTER"] = False   # RSI cap off for One Hour (18 Nov)
+    if getattr(cfg, "ONEHOUR_MIN_SQUEEZE_BARS", 0):
+        changes["MIN_SQUEEZE_BARS"] = cfg.ONEHOUR_MIN_SQUEEZE_BARS
     saved = {k: getattr(cfg, k, None) for k in changes}
     try:
         for k, v in changes.items():
@@ -51,7 +55,8 @@ from feed_base import MarketFeed
 from feed_ws import _floor_to_bar
 from filters import FilterEngine
 from candle_store import session_only
-from indicators import atr, bars_since, compression_setups, daily_change_pct
+from indicators import (atr, bars_since, compression_setups, daily_change_pct, in_play_stats,
+                        slot_volume_baseline)
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +80,7 @@ class IndexScanner:
         # stock / slot / day (it only uses earlier sessions).
         self._log_buf: Optional[list] = None
         self._baseline_cache: Dict = {}
+        self._in_play_cache: Dict = {}
         self.last_scan_timing: Dict = {}
 
     # ------------------------------------------------------------------ #
@@ -406,18 +412,26 @@ class IndexScanner:
                 oi = await self._oi_change(symbol, float(latest["close"]))
 
         vol_baseline = None
-        if cfg.OPEN_VOLUME_BASELINE and alive:
+        if (cfg.OPEN_VOLUME_BASELINE or cfg.VOLUME_BASELINE_ALL_DAY) and alive:
             vol_baseline = self._opening_volume_baseline(symbol, timeframe, latest["timestamp"])
+
+        # Stocks in play (gate 2, 13 Dec 2026): only for setups still alive,
+        # read from stored candles - no broker call.
+        in_play = None
+        if cfg.IN_PLAY_FILTER and alive and not cfg.is_index(symbol):
+            in_play = self._in_play_stats(symbol, timeframe, df)
 
         if one_hour:
             # One Hour rules (see one_hour_rules). Synchronous, so the
             # overrides cannot leak into another coroutine.
             with one_hour_rules():
                 result = self.filters.apply_all(df, htf=htf, oi=oi, symbol=symbol,
-                                                sqz_df=sqz_df, vol_baseline=vol_baseline)
+                                                sqz_df=sqz_df, vol_baseline=vol_baseline,
+                                                in_play=in_play)
         else:
             result = self.filters.apply_all(df, htf=htf, oi=oi, symbol=symbol,
-                                            sqz_df=sqz_df, vol_baseline=vol_baseline)
+                                            sqz_df=sqz_df, vol_baseline=vol_baseline,
+                                            in_play=in_play)
 
         self._log_scan(symbol, label, result.meta,
                        passed=result.passed,
@@ -437,7 +451,8 @@ class IndexScanner:
         if not result.passed:
             logger.debug("[Scanner] %s rejected: %s", symbol, result.reason)
             if watch.enabled() and not one_hour:
-                self._watch(symbol, df, htf, oi, sqz_df, vol_baseline, timeframe, result.reason)
+                self._watch(symbol, df, htf, oi, sqz_df, vol_baseline, timeframe, result.reason,
+                            in_play=in_play)
             return None
 
         blocked = (self._one_hour_block(symbol) if one_hour
@@ -519,7 +534,8 @@ class IndexScanner:
         }
 
     # ------------------------------------------------------------------ #
-    def _watch(self, symbol, df, htf, oi, sqz_df, vol_baseline, timeframe, live_reason) -> None:
+    def _watch(self, symbol, df, htf, oi, sqz_df, vol_baseline, timeframe, live_reason,
+               in_play: Optional[Dict] = None) -> None:
         """
         Watch-only setup (cfg.WATCH_DETECTOR): same checks, different coil.
         Synchronous on purpose - the detector swap must not span an await.
@@ -533,10 +549,13 @@ class IndexScanner:
                 oi_w = oi if oi is not None else (
                     self._oi_from_candles(df) if cfg.USE_OI_FILTER else None)
                 vb = vol_baseline
-                if vb is None and cfg.OPEN_VOLUME_BASELINE:
+                if vb is None and (cfg.OPEN_VOLUME_BASELINE or cfg.VOLUME_BASELINE_ALL_DAY):
                     vb = self._opening_volume_baseline(symbol, timeframe, df.iloc[-1]["timestamp"])
+                ip = in_play
+                if ip is None and cfg.IN_PLAY_FILTER and not cfg.is_index(symbol):
+                    ip = self._in_play_stats(symbol, timeframe, df)
                 res = self.filters.apply_all(df, htf=htf, oi=oi_w, symbol=symbol,
-                                             sqz_df=sqz_df, vol_baseline=vb)
+                                             sqz_df=sqz_df, vol_baseline=vb, in_play=ip)
             if not res.passed or watch.already_watching(symbol, res.direction):
                 return
             atr_val = float(atr(df, cfg.ATR_LENGTH).iloc[-1])
@@ -691,15 +710,17 @@ class IndexScanner:
         """
         Average volume of this same 5-minute slot over the previous
         OPEN_BASELINE_DAYS sessions, read from stored candles (no Kite call).
-        None outside the opening window or with too little history, in which
-        case the normal rolling average is used.
+        None outside the opening window (unless VOLUME_BASELINE_ALL_DAY) or
+        with too little history, in which case the normal rolling average is
+        used.
         """
         if not self.store:
             return None
         ts = pd.Timestamp(bar_ts)
-        hh, mm = (int(x) for x in cfg.OPEN_BASELINE_UNTIL.split(":")[:2])
-        if (ts.hour, ts.minute) >= (hh, mm):
-            return None
+        if not cfg.VOLUME_BASELINE_ALL_DAY:
+            hh, mm = (int(x) for x in cfg.OPEN_BASELINE_UNTIL.split(":")[:2])
+            if (ts.hour, ts.minute) >= (hh, mm):
+                return None
         key = (symbol, timeframe, ts.date(), ts.hour, ts.minute)
         if key in self._baseline_cache:
             return self._baseline_cache[key]
@@ -717,14 +738,44 @@ class IndexScanner:
             return None
         if hist is None or hist.empty:
             return None
-        stamps = pd.to_datetime(hist["timestamp"])
-        same_slot = hist[(stamps.dt.hour == ts.hour) & (stamps.dt.minute == ts.minute)
-                         & (stamps.dt.normalize() < ts.normalize())]
-        vols = pd.to_numeric(same_slot["volume"], errors="coerce").dropna()
-        vols = vols[vols > 0].tail(cfg.OPEN_BASELINE_DAYS)
-        if len(vols) < cfg.OPEN_BASELINE_MIN_DAYS:
+        # Same function the backtest uses, so both see the same baseline.
+        return slot_volume_baseline(hist, ts, cfg.OPEN_BASELINE_DAYS, cfg.OPEN_BASELINE_MIN_DAYS)
+
+    def _in_play_stats(self, symbol: str, timeframe: str, df: pd.DataFrame) -> Optional[Dict]:
+        """
+        indicators.in_play_stats() for the latest closed bar of `df` (gate 2).
+        Earlier sessions come from stored candles (no Kite call); today's bars
+        from `df` itself, because stored writes can be deferred during a scan.
+        Cached per stock and bar. None with too little history.
+        """
+        if not self.store or df is None or df.empty:
             return None
-        return float(vols.mean())
+        ts = pd.Timestamp(df.iloc[-1]["timestamp"])
+        key = (symbol, timeframe, ts)
+        if key in self._in_play_cache:
+            return self._in_play_cache[key]
+        if len(self._in_play_cache) > 5000:
+            self._in_play_cache.clear()
+        val = None
+        try:
+            sessions = max(cfg.IN_PLAY_DAYS, 15) + 3          # daily ATR(14) needs 15 sessions
+            hist = self.store.read(symbol, timeframe, 75 * sessions)
+            if hist is not None and not hist.empty:
+                cols = ["timestamp", "open", "high", "low", "close", "volume"]
+                h = hist[cols].copy()
+                h["timestamp"] = pd.to_datetime(h["timestamp"])
+                earlier = h[h["timestamp"].dt.normalize() < ts.normalize()]
+                t = df[cols].copy()
+                t["timestamp"] = pd.to_datetime(t["timestamp"])
+                today = t[(t["timestamp"].dt.normalize() == ts.normalize()) & (t["timestamp"] <= ts)]
+                joined = pd.concat([earlier, today], ignore_index=True)
+                val = in_play_stats(joined.sort_values("timestamp"), ts, cfg.IN_PLAY_DAYS,
+                                    cfg.IN_PLAY_MIN_DAYS)
+        except Exception as exc:
+            logger.debug("[Scanner] %s in-play stats unavailable: %s", symbol, exc)
+            val = None
+        self._in_play_cache[key] = val
+        return val
 
     def on_early(self, alerts: List[Dict]) -> None:
         """

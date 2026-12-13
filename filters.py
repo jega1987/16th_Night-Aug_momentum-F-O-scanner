@@ -5,13 +5,14 @@ Each factor returns a score in [0, 1]. Factors listed in cfg.HARD_FAIL_FACTORS
 must score a full 1.0 or the setup is rejected; the rest feed a weighted
 composite that has to clear cfg.MIN_COMPOSITE.
 """
+import math
 from dataclasses import dataclass, field
 from typing import Dict, Optional, Tuple
 
 import pandas as pd
 
 from indicators import (adx, atr, bars_since, breakout_states, compression_setups, ema, rsi,
-                        squeeze_range, squeeze_start_timestamp, swing_points)
+                        squeeze_momentum, squeeze_range, squeeze_start_timestamp, swing_points)
 
 
 @dataclass
@@ -31,7 +32,8 @@ class FilterEngine:
     def apply_all(self, df: pd.DataFrame, htf: pd.DataFrame = None,
                   oi: Optional[Dict] = None, symbol: str = None,
                   sqz_df: pd.DataFrame = None,
-                  vol_baseline: Optional[float] = None) -> FilterResult:
+                  vol_baseline: Optional[float] = None,
+                  in_play: Optional[Dict] = None) -> FilterResult:
         """
         `symbol` selects the index or equity threshold set. Stocks gap harder,
         trend more cleanly and reverse faster than indices, so they get their
@@ -44,7 +46,11 @@ class FilterEngine:
 
         `vol_baseline`, when given, replaces the rolling volume average - used
         in the opening minutes, where the last 20 bars are yesterday's quiet
-        afternoon and any opening bar would look like a surge.
+        afternoon and any opening bar would look like a surge (and all day with
+        VOLUME_BASELINE_ALL_DAY).
+
+        `in_play`, when given, is indicators.in_play_stats() for the breakout
+        bar ({"rvol_day", "move_atr"}); IN_PLAY_FILTER needs it for stocks.
         """
         cfg = self.cfg
         res = FilterResult()
@@ -163,6 +169,11 @@ class FilterEngine:
                 res.reason = gap_reason
                 return res
 
+        # 2c. 13 Dec 2026 review measures: extension beyond the range, candle
+        # size, squeeze momentum, in-play numbers. Recorded in meta; they only
+        # block, at the verdict, when their switch is on (_review_gates).
+        review = self._review_measures(df, base, htf, direction, close, hi, lo, in_play, res)
+
         # 3. Volume expansion (MA excludes the breakout bar itself) --------
         vol_len = cfg.VOLUME_MA_LEN
         vol_hist = df["volume"].iloc[-(vol_len + 1):-1]
@@ -254,9 +265,93 @@ class FilterEngine:
             res.reason = f"Composite {composite:.2f} < {min_composite:.2f}"
             return res
 
+        # 13 Dec 2026 switches, checked last so the existing reject reasons
+        # and counts stay as they were: these only remove setups that would
+        # otherwise have passed.
+        review_why = self._review_gates(review, direction, symbol)
+        if review_why:
+            res.reason = review_why
+            return res
+
         res.passed = True
         res.reason = "PASSED"
         return res
+
+    # ------------------------------------------------------------------ #
+    def _review_measures(self, df: pd.DataFrame, base: pd.DataFrame, htf: Optional[pd.DataFrame],
+                         direction: str, close: float, hi: float, lo: float,
+                         in_play: Optional[Dict], res: "FilterResult") -> Dict:
+        """
+        Numbers for the 13 Dec 2026 gates, also written to res.meta so the
+        ledger keeps them for later analysis:
+          extension_atr  breakout close beyond the coil range, in ATRs
+          bar_range_atr  breakout candle high-low, in ATRs
+                         (ATR = ATR(ATR_LENGTH) of the HTF bars - the atr_htf
+                         the stop uses - or of the squeeze bars without HTF)
+          sqz_mom / sqz_mom_prev  squeeze momentum, last two completed squeeze
+                         bars (only computed when SQZ_MOM_MODE is on)
+          rvol_day / move_atr     copied from `in_play`
+        """
+        cfg = self.cfg
+        out: Dict = {}
+        src = htf if (htf is not None and len(htf) >= cfg.ATR_LENGTH + 2) else base
+        try:
+            a = float(atr(src, cfg.ATR_LENGTH).iloc[-1])
+        except Exception:
+            a = float("nan")
+        if a > 0:                                    # False for NaN
+            bar = df.iloc[-1]
+            beyond = (close - hi) if direction == "LONG" else (lo - close)
+            out["extension_atr"] = beyond / a
+            out["bar_range_atr"] = (float(bar["high"]) - float(bar["low"])) / a
+            res.meta["extension_atr"] = round(out["extension_atr"], 3)
+            res.meta["bar_range_atr"] = round(out["bar_range_atr"], 3)
+        if (getattr(cfg, "SQZ_MOM_MODE", "off") or "off") != "off" and len(base) >= 2:
+            mom = squeeze_momentum(base, cfg.KC_LENGTH)
+            m0, m1 = float(mom.iloc[-1]), float(mom.iloc[-2])
+            if math.isfinite(m0) and math.isfinite(m1):
+                out["sqz_mom"], out["sqz_mom_prev"] = m0, m1
+                res.meta["sqz_mom"] = round(m0, 4)
+                res.meta["sqz_mom_prev"] = round(m1, 4)
+        for k in ("rvol_day", "move_atr"):
+            if in_play and in_play.get(k) is not None:
+                out[k] = float(in_play[k])
+                res.meta[k] = round(out[k], 3)
+        return out
+
+    def _review_gates(self, m: Dict, direction: str, symbol: Optional[str]) -> Optional[str]:
+        """The 13 Dec 2026 switches (all off by default). None = allowed."""
+        cfg = self.cfg
+        is_index = bool(symbol) and cfg.is_index(symbol)
+        if getattr(cfg, "IN_PLAY_FILTER", False) and not is_index:
+            rv, mv = m.get("rvol_day"), m.get("move_atr")
+            if rv is None or mv is None:
+                return "Not in play: too little volume history"
+            if rv < cfg.IN_PLAY_MIN_RVOL:
+                return f"Not in play: RVOL {rv:.2f} < {cfg.IN_PLAY_MIN_RVOL:.2f}"
+            if mv < cfg.IN_PLAY_MIN_MOVE_ATR:
+                return f"Not in play: move {mv:.2f} ATR < {cfg.IN_PLAY_MIN_MOVE_ATR:.2f}"
+        mode = getattr(cfg, "SQZ_MOM_MODE", "off") or "off"
+        if mode != "off":
+            m0, m1 = m.get("sqz_mom"), m.get("sqz_mom_prev")
+            if m0 is None:
+                return "Squeeze momentum unavailable"
+            sign = 1.0 if direction == "LONG" else -1.0
+            if sign * m0 <= 0:
+                return f"Squeeze momentum {m0:.2f} against the {direction}"
+            if mode == "rising" and sign * (m0 - m1) <= 0:
+                return f"Squeeze momentum not building ({m1:.2f} -> {m0:.2f})"
+        ext_cap = getattr(cfg, "EXT_MAX_ATR", 0.0) or 0.0
+        bar_cap = getattr(cfg, "EXT_MAX_BAR_ATR", 0.0) or 0.0
+        if ext_cap > 0 or bar_cap > 0:
+            ext, bar = m.get("extension_atr"), m.get("bar_range_atr")
+            if ext is None or bar is None:
+                return "Extension check: ATR unavailable"
+            if ext_cap > 0 and ext > ext_cap:
+                return f"Breakout already {ext:.2f} ATR beyond the range (cap {ext_cap:.2f})"
+            if bar_cap > 0 and bar > bar_cap:
+                return f"Breakout candle {bar:.2f} ATR wide (cap {bar_cap:.2f})"
+        return None
 
     # ------------------------------------------------------------------ #
     def _first_break(self, df: pd.DataFrame, base: pd.DataFrame, res: "FilterResult"):
@@ -434,6 +529,10 @@ class FilterEngine:
         """
         if not self.cfg.USE_OI_FILTER:
             return 1.0
+        if getattr(self.cfg, "OI_SCORE_NEUTRAL", False):
+            # Same 0.5 the backtest gives (it has no OI history), so live
+            # chooses the trades the backtest tested (13 Dec 2026).
+            return 0.5
         if not oi or oi.get("change_pct") is None:
             return 0.0  # unknown contributes nothing - it is not evidence
         change = float(oi["change_pct"])
