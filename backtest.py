@@ -1023,6 +1023,16 @@ _DAILY = {"SIGNAL_START_TIME": "09:15", "BT_SQZ_TF": "1d", "REQUIRE_INTRADAY_SQU
           "COIL_MEMORY_BARS": 2, "FIRST_BREAK_FULL_MEMORY": True, "BT_VIX_PCT_MIN": 25.0,
           "BT_EXIT_SAMEDAY_NO_T1": True}
 
+# Combined portfolios (both live tracks together): name -> variants to merge.
+COMBOS = {
+    "selcombo": {
+        "BOTH-live": ["15m-live", "1h-live"],
+        "BOTH-sc80+sector": ["15m-sc80", "1h-sector"],
+        "BOTH-sc85+sector": ["15m-sc85", "1h-sector"],
+        "BOTH-sc90+sector": ["15m-sc90", "1h-sector"],
+    },
+}
+
 PRESETS = {
     "base": [("live-rules", {})],
     # 7-Nov: squeeze release on 15m (live) vs 1-hour vs daily bars, 5-minute
@@ -1216,6 +1226,22 @@ PRESETS = {
         ("1h-top2", dict(_LIVE1H, MAX_SIGNALS_PER_DAY=2)),
         ("1h-top3", dict(_LIVE1H, MAX_SIGNALS_PER_DAY=3)),
         ("1h-score80", dict(_LIVE1H, EQ_MIN_COMPOSITE=0.80, MIN_COMPOSITE=0.75)),
+    ],
+    # 13 Dec (user): confirm the two selection changes - 15m score threshold at
+    # 0.80 / 0.85 / 0.90 (index threshold 0.05 lower, as in "selection") and the
+    # One Hour sector-against gate, alone and together; COMBOS below = both tracks.
+    "selcombo": [
+        ("15m-live", dict(_LIVE15)),
+        ("15m-sc80", dict(_LIVE15, EQ_MIN_COMPOSITE=0.80, MIN_COMPOSITE=0.75)),
+        ("15m-sc85", dict(_LIVE15, EQ_MIN_COMPOSITE=0.85, MIN_COMPOSITE=0.80)),
+        ("15m-sc90", dict(_LIVE15, EQ_MIN_COMPOSITE=0.90, MIN_COMPOSITE=0.85)),
+        ("15m-sc85-sector", dict(_LIVE15, EQ_MIN_COMPOSITE=0.85, MIN_COMPOSITE=0.80,
+                                 BT_SECTOR_GATE="against")),
+        ("1h-live", dict(_LIVE1H)),
+        ("1h-sector", dict(_LIVE1H, BT_SECTOR_GATE="against")),
+        ("1h-sector-st1h", dict(_LIVE1H, BT_SECTOR_GATE="against", BT_MKT_MODE="st1h")),
+        ("1h-sector-sc80", dict(_LIVE1H, BT_SECTOR_GATE="against", EQ_MIN_COMPOSITE=0.80,
+                                MIN_COMPOSITE=0.75)),
     ],
     # 3 Dec: replay the live period to compare with live paper trades (live_vs_bt.py).
     "livecheck": [
@@ -1535,6 +1561,16 @@ def main(argv=None) -> int:
                     logger.warning("Could not save %s: %s", name, exc)
         for name, val in comparison.items():
             logger.info("VARIANT %s %s", name, json.dumps(val, default=str))
+        for cname, parts in COMBOS.get(args.preset, {}).items():
+            merged = [t for n in parts for t in capped_by.get(n, [])]
+            if not merged:
+                continue
+            merged.sort(key=lambda t: t["entry_time"])
+            r = report(merged, cname, {})
+            logger.info("COMBO %s %s", cname, json.dumps({
+                "parts": parts, "all": r["overall"], "by_half": r.get("by_half"),
+                "by_month": r.get("by_month"),
+                "monte_carlo": monte_carlo([t["r"] for t in merged])}, default=str))
         try:
             wf = walk_forward(capped_by)
             if wf:
