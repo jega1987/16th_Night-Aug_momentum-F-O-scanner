@@ -146,6 +146,12 @@ class StrategyConfig:
     RSI_SHORT_MAX: float = _float("RSI_SHORT_MAX", 40.0)
     USE_OI_FILTER: bool = _bool("USE_OI_FILTER", True)
     MIN_OI_CHANGE_PCT: float = _float("MIN_OI_CHANGE_PCT", 0.25)
+    # 13-14 Dec 2026: the backtest has no OI history and scores OI 0.5. Live
+    # scored rising futures OI 1.0, which lifted "no sweep + OI rising" setups
+    # from 0.7125 (rejected) to 0.800 - 100 of 126 live stock trades 30 Oct-11 Dec.
+    # True = score OI 0.5 live too, so live takes the trades the backtest tested.
+    # OI is still read and logged. Revert: OI_SCORE_NEUTRAL=false.
+    OI_SCORE_NEUTRAL: bool = _bool("OI_SCORE_NEUTRAL", False)
     USE_ADX_FILTER: bool = _bool("USE_ADX_FILTER", True)
     ADX_LENGTH: int = _int("ADX_LENGTH", 14)
     ADX_THRESHOLD: float = _float("ADX_THRESHOLD", 20.0)
