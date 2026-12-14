@@ -428,6 +428,10 @@ class FilterEngine:
         """
         if not self.cfg.USE_OI_FILTER:
             return 1.0
+        if getattr(self.cfg, "OI_SCORE_NEUTRAL", False):
+            # Same 0.5 the backtest gives (no OI history), so live picks the
+            # trades the backtest tested.
+            return 0.5
         if not oi or oi.get("change_pct") is None:
             return 0.0  # unknown contributes nothing - it is not evidence
         change = float(oi["change_pct"])
