@@ -270,6 +270,20 @@ class IndexScanner:
                 logger.warning("[Watch] Outcome update failed: %s", exc)
         return created
 
+    def _publish_ready(self, ready: List[Dict], scanned: int) -> None:
+        """Ready-to-break-out list -> Redis for the dashboard (17 Dec 2026)."""
+        ready = sorted(ready, key=lambda r: (not r.get("score_ok"), -(r.get("score") or 0),
+                                             r.get("dist_pct") if r.get("dist_pct") is not None else 99))
+        payload = {"at": now_naive().isoformat(timespec="seconds"), "scanned": scanned,
+                   "count": len(ready), "score_ok": sum(1 for r in ready if r.get("score_ok")),
+                   "min_score": cfg.EQ_MIN_COMPOSITE, "rows": ready}
+        self.last_ready = payload
+        try:
+            import livestate
+            livestate.ready_list(payload)
+        except Exception as exc:
+            logger.debug("[Ready] publish skipped: %s", exc)
+
     # ------------------------------------------------------------------ #
     async def run_onehour_cycle(self) -> List[Dict]:
         """
@@ -293,8 +307,9 @@ class IndexScanner:
                                                 Signal.status.in_(["OPEN", "RUNNING"])).count())
         room = min(max_day - today if max_day > 0 else 10 ** 6,
                    max_open - open_now if max_open > 0 else 10 ** 6)
-        if room <= 0:
+        if room <= 0 and not cfg.READY_LIST:
             return []
+        room = max(0, room)
         try:
             import banlist
             watchlist = [s for s in self.symbols() if not banlist.is_banned(s)]
@@ -304,23 +319,41 @@ class IndexScanner:
         import time as _t
         t0 = _t.monotonic()
         self._log_buf = []
+        self._ready_buf = []
         try:
             outcomes = await asyncio.gather(
                 *[self._scan_symbol(sym, cfg.TIMEFRAME, one_hour=True) for sym in watchlist],
                 return_exceptions=True)
         finally:
             buf, self._log_buf = self._log_buf, None
+            ready, self._ready_buf = self._ready_buf, None
             if buf:
                 await asyncio.to_thread(self._write_scan_logs, buf)
+        if cfg.READY_LIST:
+            self._publish_ready(ready or [], len(watchlist))
+        if not cfg.SCAN_15M_ENABLED:
+            # One Hour only: this cycle is the scan the dashboard reports.
+            self.last_scan_at = now_naive()
+            self.last_scan_secs = round(_t.monotonic() - t0, 1)
+            try:
+                import livestate
+                summary = {"at": now_naive().isoformat(timespec="seconds"), "tf": ONE_HOUR_TF,
+                           "setups": 0, "symbols": len(watchlist), "secs": self.last_scan_secs,
+                           "rest_calls": 0,
+                           "stream": bool(getattr(self.feed, "stream_healthy", lambda: False)())}
+                livestate.scan_summary(summary)
+                livestate.heartbeat({"last_scan": summary["at"], "scan_secs": summary["secs"]})
+            except Exception as exc:
+                logger.debug("[Redis] scan summary skipped: %s", exc)
         setups = []
         for sym, out in zip(watchlist, outcomes):
             if isinstance(out, Exception):
                 logger.debug("[1H] %s failed: %s", sym, out)
             elif out:
                 setups.append(out)
-        logger.info("[1H] One Hour scan - %d setup(s), %d checked in %.1fs (room %d)",
-                    len(setups), len(buf or []), _t.monotonic() - t0, room)
-        if not setups:
+        logger.info("[1H] One Hour scan - %d setup(s), %d checked in %.1fs (room %d, ready %d)",
+                    len(setups), len(buf or []), _t.monotonic() - t0, room, len(ready or []))
+        if not setups or room <= 0:
             return []
 
         import sector_trend
@@ -429,6 +462,25 @@ class IndexScanner:
                        reason=result.reason,
                        composite=result.scores.get("composite"),
                        factors=result.scores)
+
+        # Dashboard "Ready to break out" (17 Dec 2026): qualifying 1-hour coil,
+        # price still inside its range.
+        if one_hour and cfg.READY_LIST and result.meta.get("coil_state") == "inside":
+            buf = getattr(self, "_ready_buf", None)
+            if buf is not None:
+                try:
+                    with one_hour_rules(), filter_toggles.applied(True):
+                        r = self.filters.readiness(df, htf=htf, oi=oi, symbol=symbol,
+                                                   hi=result.meta.get("squeeze_high"),
+                                                   lo=result.meta.get("squeeze_low"))
+                    if r:
+                        r.update({"symbol": symbol, "squeeze_bars": result.meta.get("squeeze_bars"),
+                                  "squeeze_start": result.meta.get("squeeze_start"),
+                                  "in_squeeze": result.meta.get("in_squeeze"),
+                                  "index": cfg.is_index(symbol)})
+                        buf.append(r)
+                except Exception as exc:
+                    logger.debug("[Ready] %s skipped: %s", symbol, exc)
 
         # Remember coils that are armed but not yet broken, for the tick-level
         # early alert (rule 6, secondary trigger).

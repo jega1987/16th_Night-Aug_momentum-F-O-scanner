@@ -263,6 +263,53 @@ class FilterEngine:
         return res
 
     # ------------------------------------------------------------------ #
+    def readiness(self, df: pd.DataFrame, htf: pd.DataFrame = None, oi: Optional[Dict] = None,
+                  symbol: str = None, hi: float = None, lo: float = None) -> Optional[Dict]:
+        """
+        Dashboard "Ready to break out" (17 Dec 2026): for a qualifying coil that
+        has not broken yet, the side it is nearest to and the composite it would
+        score if the current 5-minute bar closed beyond that side - the same soft
+        factors and weights as apply_all(). Volume and ADX are reported, not
+        scored (volume is judged on the breakout bar itself).
+        """
+        cfg = self.cfg
+        if df is None or len(df) < 30 or hi is None or lo is None or hi <= lo:
+            return None
+        close = float(df.iloc[-1]["close"])
+        up, down = hi - close, close - lo
+        side = "LONG" if up <= down else "SHORT"
+        dist = max(0.0, up if side == "LONG" else down)
+        scores = {}
+        if cfg.USE_RSI_FILTER:
+            rsi_val = float(rsi(df["close"], cfg.RSI_LENGTH).iloc[-1])
+            scores["rsi"] = 1.0 if (rsi_val > cfg.RSI_LONG_MIN if side == "LONG"
+                                    else rsi_val < cfg.RSI_SHORT_MAX) else 0.0
+        else:
+            rsi_val, scores["rsi"] = 50.0, 1.0
+        scores["sweep"] = 1.0 if self._check_sweep(df, side) else 0.0
+        scores["structure"] = 1.0 if self._check_structure(df, side) else 0.0
+        scores["oi"] = self._score_oi(oi, side)
+        scores["htf"] = self._score_htf(htf, side, close)
+        weights = cfg.FACTOR_WEIGHTS
+        soft = {k: w for k, w in weights.items() if k not in cfg.HARD_FAIL_FACTORS}
+        composite = sum(scores.get(k, 0.0) * w for k, w in soft.items()) / (sum(soft.values()) or 1.0)
+        adx_val = float(adx(df, cfg.ADX_LENGTH).iloc[-1]) if cfg.USE_ADX_FILTER else 0.0
+        adx_min = cfg.adx_threshold(symbol) if symbol else cfg.ADX_THRESHOLD
+        vol_hist = df["volume"].iloc[-(cfg.VOLUME_MA_LEN + 1):-1]
+        vol_avg = float(vol_hist.mean()) if len(vol_hist) else 0.0
+        vol_ratio = float(df.iloc[-1]["volume"]) / vol_avg if vol_avg > 0 else None
+        min_comp = cfg.min_composite(symbol) if symbol else cfg.MIN_COMPOSITE
+        return {"side": side, "close": round(close, 2), "break_at": round(hi if side == "LONG" else lo, 2),
+                "hi": round(hi, 2), "lo": round(lo, 2), "dist": round(dist, 2),
+                "dist_pct": round(dist / close * 100, 2) if close else None,
+                "score": round(composite, 3), "min_score": min_comp,
+                "score_ok": composite >= min_comp, "factors": scores,
+                "rsi": round(rsi_val, 1), "adx": round(adx_val, 1),
+                "adx_ok": (adx_val > adx_min) if cfg.USE_ADX_FILTER else True,
+                "vol_ratio": round(vol_ratio, 2) if vol_ratio is not None else None,
+                "vol_need": cfg.volume_mult(symbol) if symbol else cfg.VOLUME_MULT}
+
+    # ------------------------------------------------------------------ #
     def _first_break(self, df: pd.DataFrame, base: pd.DataFrame, res: "FilterResult"):
         """
         Steps 1-2 under BREAKOUT_MODE=first_break (see indicators.breakout_states).

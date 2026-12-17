@@ -166,9 +166,11 @@
     <button class="btn" id="kill" data-on="{{ 'false' if live.kill_switch else 'true' }}" style="{% if live.kill_switch %}color:var(--short);border-color:var(--short){% endif %}">{% if live.kill_switch %}KILL SWITCH ON - resume{% else %}Kill switch{% endif %}</button>
   {% endif %}
   <nav class="navrow">
+  {% if not only_one_hour %}
   <a class="btn {% if timeframe=='5m' %}on{% endif %}" href="?tf=5m{% if token %}&token={{ token }}{% endif %}">5m</a>
   <a class="btn {% if timeframe=='15m' %}on{% endif %}" href="?tf=15m{% if token %}&token={{ token }}{% endif %}">15m</a>
   <a class="btn {% if one_hour %}on{% endif %}" href="?tf=1h{% if token %}&token={{ token }}{% endif %}" title="One Hour paper track: squeeze on 1-hour bars">One Hour</a>
+  {% endif %}
   <button class="btn" id="scan">Scan now</button>
   </nav>
 </header>
@@ -179,7 +181,7 @@
   Everything else below is showing normally. Check the deploy logs for the full traceback.
 </div>
 {% endif %}
-{% if one_hour %}
+{% if one_hour and not only_one_hour %}
 <div class="banner">One Hour paper track: the squeeze is judged on completed 1-hour bars, entries on 5-minute closes, the Supertrend trail on 1-hour bars, and there are no time-based exits (option expiry still closes a trade). Separate from the live 15m scanner: own caps, no Telegram alerts.</div>
 {% endif %}
 {% if feed_mode == 'mock' %}
@@ -245,8 +247,54 @@
 </div>
 
 
+{% if one_hour %}
 <section>
-  <div class="shead"><span class="lbl">signals</span><span class="lbl">tap a row for the factor breakdown</span></div>
+  <div class="shead">
+    <span class="lbl">ready to break out</span>
+    {% if ready %}
+    <span class="pill live num">{{ ready.count }} stock{{ '' if ready.count == 1 else 's' }} in a 1-hour squeeze</span>
+    <span class="pill {% if ready.score_ok %}live{% endif %} num">{{ ready.score_ok }} with score ≥ {{ '{:.2f}'.format(ready.min_score) }}</span>
+    <span class="lbl">updated {{ ready.at_label }} · score if it broke out now (volume and ADX are checked on the breakout bar)</span>
+    {% endif %}
+  </div>
+  {% if ready and ready.rows %}
+  <div class="scroll">
+  <table>
+    <thead><tr>
+      <th>Stock</th><th>Side</th><th>Price</th><th>Break at</th><th>Away</th><th>Squeeze</th>
+      <th>Score</th><th>RSI</th><th>ADX</th><th>Vol now</th>
+    </tr></thead>
+    <tbody>
+    {% for r in ready.rows %}
+      <tr>
+        <td>{{ r.symbol }}</td>
+        <td><span class="tag" style="color:{{ 'var(--long)' if r.side=='LONG' else 'var(--short)' }}">{{ 'CALL ▲' if r.side=='LONG' else 'PUT ▼' }}</span></td>
+        <td class="num">{{ '{:,.2f}'.format(r.close) }}</td>
+        <td class="num">{{ '{:,.2f}'.format(r.break_at) }}<div class="lbl num" style="text-transform:none;letter-spacing:.02em">range {{ '{:,.1f}'.format(r.lo) }}–{{ '{:,.1f}'.format(r.hi) }}</div></td>
+        <td class="num">{% if r.dist_pct is not none %}{{ '{:.2f}'.format(r.dist_pct) }}%{% else %}—{% endif %}</td>
+        <td class="num">{{ r.squeeze_bars or '—' }}h{% if r.in_squeeze %} on{% endif %}{% if r.squeeze_start %}<div class="lbl num" style="text-transform:none;letter-spacing:.02em">from {{ r.squeeze_start }}</div>{% endif %}</td>
+        <td class="num {% if r.score_ok %}up{% else %}flat{% endif %}">{{ '{:.2f}'.format(r.score) }} {% if r.score_ok %}✓{% endif %}
+          <div class="chips" style="justify-content:flex-end;margin-top:3px">
+          {% for k, v in r.factors.items() %}<span class="chip {% if v >= 1 %}pass{% elif v >= 0.5 %}half{% else %}fail{% endif %}" style="font-size:9px;padding:1px 5px">{{ k }}</span>{% endfor %}
+          </div></td>
+        <td class="num">{{ r.rsi }}</td>
+        <td class="num {% if not r.adx_ok %}down{% endif %}">{{ r.adx }}</td>
+        <td class="num">{% if r.vol_ratio is not none %}{{ '{:.1f}'.format(r.vol_ratio) }}×<div class="lbl num" style="text-transform:none;letter-spacing:.02em">need {{ '{:g}'.format(r.vol_need) }}×</div>{% else %}—{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% elif ready %}
+  <div class="empty"><b>No stock in a 1-hour squeeze right now</b>The list refreshes with every 5-minute One Hour scan.</div>
+  {% else %}
+  <div class="empty"><b>Waiting for the first One Hour scan</b>The list fills in after the first scan of the session (09:20).</div>
+  {% endif %}
+</section>
+{% endif %}
+
+<section>
+  <div class="shead"><span class="lbl">signals</span><span class="lbl">{% if one_hour %}last 2 trading days · {% endif %}tap a row for the factor breakdown</span></div>
   {% if recent_signals %}
   <div class="scroll">
   <table class="sigtable">

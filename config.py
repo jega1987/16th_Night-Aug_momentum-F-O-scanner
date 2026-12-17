@@ -389,6 +389,12 @@ class StrategyConfig:
     # Saved with timeframe "1h", so it never touches the 15m caps, counts,
     # risk limits or Telegram alerts. Shown under the dashboard's One Hour switch.
     ONEHOUR_ENABLED: bool = _bool("ONEHOUR_ENABLED", True)
+    # 17 Dec 2026 (user): One Hour only. False = the 15m track takes no new
+    # signals and is not scanned (open 15m trades are still managed to exit).
+    SCAN_15M_ENABLED: bool = _bool("SCAN_15M_ENABLED", True)
+    # Dashboard "Ready to break out": stocks in a qualifying 1-hour squeeze that
+    # has not broken yet, with the score they would get if they broke now.
+    READY_LIST: bool = _bool("READY_LIST", True)
     ONEHOUR_SQUEEZE_TF: str = os.getenv("ONEHOUR_SQUEEZE_TF", "60m")
     ONEHOUR_TRAIL_TF: str = os.getenv("ONEHOUR_TRAIL_TF", "60m")
     ONEHOUR_MAX_OPEN: int = _int("ONEHOUR_MAX_OPEN", 0)          # 0 = same as MAX_OPEN_POSITIONS
@@ -425,6 +431,14 @@ class StrategyConfig:
         "SECTOR_SOURCE_URL", "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv")
     # ---------- data retention (retention.py, daily after the close) ----------
     RETENTION_SCAN_DAYS: int = _int("RETENTION_SCAN_DAYS", 30)
+    # 17 Dec 2026: keep our own history for future backtests. OI snapshots are
+    # never purged (0 = keep); scan logs are kept a year.
+    RETENTION_OI_DAYS: int = _int("RETENTION_OI_DAYS", 0)
+    RETENTION_SCANLOG_DAYS: int = _int("RETENTION_SCANLOG_DAYS", 365)
+    # Daily data archive (archive.py): futures + ATM option 5m candles after the close.
+    ARCHIVE_ENABLED: bool = _bool("ARCHIVE_ENABLED", True)
+    ARCHIVE_TIME: str = os.getenv("ARCHIVE_TIME", "15:45")
+    ARCHIVE_STRIKES_EACH_SIDE: int = _int("ARCHIVE_STRIKES_EACH_SIDE", 1)
     RETENTION_CANDLE_DAYS: int = _int("RETENTION_CANDLE_DAYS", 90)
     RETENTION_SIGNAL_DAYS: int = _int("RETENTION_SIGNAL_DAYS", 400)
     IV_RANK_MIN_SAMPLES: int = _int("IV_RANK_MIN_SAMPLES", 60)

@@ -111,6 +111,19 @@ def scan_summary(summary: Dict) -> None:
     _safe(lambda c: c.set("scan:last", _dump(summary), ex=3600))
 
 
+def ready_list(payload: Dict) -> None:
+    """One Hour 'ready to break out' list (17 Dec 2026). Kept 20 h so the
+    dashboard still shows the last list after the close / before the open."""
+    _safe(lambda c: c.set("ready:1h", _dump(payload), ex=20 * 3600))
+
+
+def get_ready_list() -> Optional[Dict]:
+    def go(c):
+        raw = c.get("ready:1h")
+        return json.loads(raw) if raw else None
+    return _safe(go, None)
+
+
 def status() -> Dict:
     def go(c):
         hb = c.get("worker:heartbeat")
