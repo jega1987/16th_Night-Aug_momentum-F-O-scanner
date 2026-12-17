@@ -603,7 +603,11 @@ async def controls_page(request: Request, token: Optional[str] = Query(default=N
 @app.get("/watch")
 async def watch_page(request: Request, days: int = Query(default=60, ge=1, le=365),
                      token: Optional[str] = Query(default=None), _=Depends(require_token)):
-    """Watch-only setups (never traded) and how they would have done."""
+    """Watch-only setups (never traded) and how they would have done.
+    Removed from the dashboard 17 Dec 2026 (user): the page now redirects to
+    the main page; the stored watch_signals rows are kept."""
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse("/" + (f"?token={token}" if token else ""), status_code=307)
     import watch
     try:
         watch.update_outcomes()
