@@ -1284,6 +1284,14 @@ PRESETS = {
     ],
     # Same switches on the One Hour track (gate 4 left out: longer coils did not
     # help the live 1H trades; add MIN_SQUEEZE_BARS variants here to check).
+    # 17 Dec (user): One Hour only, volume 3x stocks / 2.5x index (live 2x / VOLUME_MULT).
+    "vol1h": [
+        ("1h-live", dict(_LIVE1H)),
+        ("1h-vol3", dict(_LIVE1H, EQ_VOLUME_MULT=3.0, VOLUME_MULT=2.5)),
+        ("1h-vol2.5", dict(_LIVE1H, EQ_VOLUME_MULT=2.5, VOLUME_MULT=2.5)),
+        ("1h-vol3-sector", dict(_LIVE1H, EQ_VOLUME_MULT=3.0, VOLUME_MULT=2.5, BT_SECTOR_GATE="against")),
+        ("1h-sector", dict(_LIVE1H, BT_SECTOR_GATE="against")),
+    ],
     "dec13-1h": [
         ("1h-live", dict(_LIVE1H)),
         ("1h-g1-slotvol", dict(_LIVE1H, VOLUME_BASELINE_ALL_DAY=True)),
