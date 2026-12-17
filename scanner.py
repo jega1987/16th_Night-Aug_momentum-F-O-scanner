@@ -270,6 +270,29 @@ class IndexScanner:
                 logger.warning("[Watch] Outcome update failed: %s", exc)
         return created
 
+    async def _tag_ready_sectors(self, ready: List[Dict]) -> None:
+        """Sector trend for each ready stock, for the side it would break; with
+        the One Hour sector gate on, an 'against' sector means it would be
+        rejected, so it is not counted as ready to trade."""
+        try:
+            import sector_trend
+        except Exception:
+            return
+        for r in ready:
+            if r.get("index"):
+                continue
+            probe = {"symbol": r["symbol"], "direction": r["side"], "meta": {}}
+            try:
+                await sector_trend.tag(self.feed, probe)
+            except Exception:
+                continue
+            m = probe["meta"]
+            r["sector"] = m.get("sector_trend")
+            r["sector_index"] = m.get("sector_index")
+            if cfg.ONEHOUR_SECTOR_GATE and m.get("sector_trend") == -1:
+                r["score_ok"] = False
+                r["blocked"] = "sector against"
+
     def _publish_ready(self, ready: List[Dict], scanned: int) -> None:
         """Ready-to-break-out list -> Redis for the dashboard (17 Dec 2026)."""
         ready = sorted(ready, key=lambda r: (not r.get("score_ok"), -(r.get("score") or 0),
@@ -330,6 +353,7 @@ class IndexScanner:
             if buf:
                 await asyncio.to_thread(self._write_scan_logs, buf)
         if cfg.READY_LIST:
+            await self._tag_ready_sectors(ready or [])
             self._publish_ready(ready or [], len(watchlist))
         if not cfg.SCAN_15M_ENABLED:
             # One Hour only: this cycle is the scan the dashboard reports.
@@ -363,6 +387,18 @@ class IndexScanner:
             except Exception as exc:
                 logger.debug("[Sector] %s tag failed: %s", st.get("symbol"), exc)
             st["rank_score"] = sector_trend.rank_key(st)
+        if cfg.ONEHOUR_SECTOR_GATE:
+            keep = []
+            for st in setups:
+                m = st.get("meta") or {}
+                if m.get("sector_trend") == -1:
+                    why = f"Sector against entry ({m.get('sector_note') or m.get('sector_index')})"
+                    logger.info("[1H] %s %s rejected: %s", st["symbol"], st.get("direction"), why)
+                    self._log_scan(st["symbol"], ONE_HOUR_TF, m, passed=False, reason=why,
+                                   composite=st.get("composite_score"))
+                else:
+                    keep.append(st)
+            setups = keep
         setups = sorted(setups, key=lambda x: -x.get("rank_score", x.get("composite_score", 0.0)))[:room]
         created = []
         for setup in setups:

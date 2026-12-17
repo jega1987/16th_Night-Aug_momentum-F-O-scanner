@@ -407,6 +407,11 @@ class StrategyConfig:
     # 18 Nov (user OK): 1-year backtest 1h cap off +33.6R / P(loss) 2% vs cap on
     # +18.2R / 8%. The 15m live scanner keeps RSI_EXHAUSTION_FILTER as set.
     ONEHOUR_RSI_CAP: bool = _bool("ONEHOUR_RSI_CAP", False)
+    # One Hour sector gate (17 Dec 2026, user OK): no stock trade when its NSE
+    # sector index points the other way (15m close vs EMA20 AND vs today's open,
+    # sector_trend.py). 1-year backtests 13/14/17 Dec: +17.5-18.1R / P(loss)
+    # 3.3-4.1% -> +21.6-22.3R / 0.6-0.7%, both halves better. Indices exempt.
+    ONEHOUR_SECTOR_GATE: bool = _bool("ONEHOUR_SECTOR_GATE", False)
     # Market-regime gates (regime.py), live from 30 Nov 2026 (user OK 29 Nov).
     # 1-year Dhan backtest 'vixcombo': 15m VIX25 + 60-day trend +27.0R,
     # P(loss) 1.7% vs base +12.0R / 31%; One Hour VIX25 +38.2R / 0.2% vs

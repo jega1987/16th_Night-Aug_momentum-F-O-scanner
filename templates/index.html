@@ -273,7 +273,7 @@
         <td class="num">{{ '{:,.2f}'.format(r.break_at) }}<div class="lbl num" style="text-transform:none;letter-spacing:.02em">range {{ '{:,.1f}'.format(r.lo) }}–{{ '{:,.1f}'.format(r.hi) }}</div></td>
         <td class="num">{% if r.dist_pct is not none %}{{ '{:.2f}'.format(r.dist_pct) }}%{% else %}—{% endif %}</td>
         <td class="num">{{ r.squeeze_bars or '—' }}h{% if r.in_squeeze %} on{% endif %}{% if r.squeeze_start %}<div class="lbl num" style="text-transform:none;letter-spacing:.02em">from {{ r.squeeze_start }}</div>{% endif %}</td>
-        <td class="num {% if r.score_ok %}up{% else %}flat{% endif %}">{{ '{:.2f}'.format(r.score) }} {% if r.score_ok %}✓{% endif %}
+        <td class="num {% if r.score_ok %}up{% else %}flat{% endif %}">{{ '{:.2f}'.format(r.score) }} {% if r.score_ok %}✓{% endif %}{% if r.blocked %}<div class="lbl" style="text-transform:none;letter-spacing:.02em;color:var(--short)">{{ r.blocked }}</div>{% elif r.sector == 1 %}<div class="lbl" style="text-transform:none;letter-spacing:.02em;color:var(--long)">sector ✓</div>{% endif %}
           <div class="chips" style="justify-content:flex-end;margin-top:3px">
           {% for k, v in r.factors.items() %}<span class="chip {% if v >= 1 %}pass{% elif v >= 0.5 %}half{% else %}fail{% endif %}" style="font-size:9px;padding:1px 5px">{{ k }}</span>{% endfor %}
           </div></td>
