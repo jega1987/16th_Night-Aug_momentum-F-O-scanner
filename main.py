@@ -79,24 +79,33 @@ async def job_scan():
         wait = max(0, cfg.SCAN_REST_SECOND - now_naive().second)
         if wait:
             await asyncio.sleep(wait)
-    try:
-        created = await scanner.run_cycle()
-        state.last_scan_at = now_naive()
-        state.scan_count += 1
-        state.last_scan_error = None
-        if created:
-            logger.info("[Scan] %d new signal(s)", len(created))
-    except Exception as exc:
-        state.last_scan_error = str(exc)
-        logger.exception("[Scan] Cycle failed")
-        await notifier.send_error("Scan cycle", str(exc))
-    # One Hour paper track, after the 15m cycle so it never delays it.
+    if cfg.SCAN_15M_ENABLED:
+        try:
+            created = await scanner.run_cycle()
+            state.last_scan_at = now_naive()
+            state.scan_count += 1
+            state.last_scan_error = None
+            if created:
+                logger.info("[Scan] %d new signal(s)", len(created))
+        except Exception as exc:
+            state.last_scan_error = str(exc)
+            logger.exception("[Scan] Cycle failed")
+            await notifier.send_error("Scan cycle", str(exc))
+    # One Hour track, after the 15m cycle so it never delays it. With
+    # SCAN_15M_ENABLED=false (17 Dec 2026) it is the only scan.
     try:
         made = await scanner.run_onehour_cycle()
+        if not cfg.SCAN_15M_ENABLED:
+            state.last_scan_at = now_naive()
+            state.scan_count += 1
+            state.last_scan_error = None
         if made:
-            logger.info("[1H] %d new One Hour paper signal(s)", len(made))
-    except Exception:
+            logger.info("[1H] %d new One Hour signal(s)", len(made))
+    except Exception as exc:
         logger.exception("[1H] One Hour cycle failed")
+        if not cfg.SCAN_15M_ENABLED:
+            state.last_scan_error = str(exc)
+            await notifier.send_error("One Hour scan cycle", str(exc))
 
 
 async def job_manage_positions():
@@ -220,6 +229,24 @@ async def job_banlist():
         await asyncio.to_thread(banlist.refresh)
     except Exception as exc:
         logger.warning("[Ban] Refresh failed: %s", exc)
+
+
+async def job_archive():
+    """Daily data archive after the close (archive.py, 17 Dec 2026)."""
+    if not cfg.ARCHIVE_ENABLED or cfg.FEED_MODE != "kite" or not MarketClock.is_market_day():
+        return
+    if not state.feed_connected and not await connect_feed():
+        logger.warning("[Archive] Feed not connected - skipped")
+        return
+    try:
+        import archive
+        out = await archive.run(feed)
+        await notifier.send(f"Data archive {out['day']}: {out['symbols']} symbols, "
+                            f"{out['fut_rows']} futures rows, {out['contracts']} option contracts "
+                            f"({out['opt_rows']} rows), {out['failed']} failed.")
+    except Exception as exc:
+        logger.exception("[Archive] Failed")
+        await notifier.send_error("Data archive", str(exc))
 
 
 async def job_retention():
@@ -402,6 +429,13 @@ def register_jobs():
                       CronTrigger(day_of_week="mon-fri", hour="8,9,10,11,12,13,14", minute=15,
                                   timezone=IST),
                       id="banlist", replace_existing=True)
+    try:
+        _ah, _am = (int(x) for x in cfg.ARCHIVE_TIME.split(":")[:2])
+    except Exception:
+        _ah, _am = 15, 45
+    scheduler.add_job(job_archive,
+                      CronTrigger(day_of_week="mon-fri", hour=_ah, minute=_am, timezone=IST),
+                      id="archive", replace_existing=True, max_instances=1, misfire_grace_time=1800)
     scheduler.add_job(job_retention,
                       CronTrigger(day_of_week="mon-fri", hour=17, minute=30, timezone=IST),
                       id="retention", replace_existing=True)

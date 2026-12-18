@@ -235,6 +235,33 @@ class OISnapshot(Base):
     price = Column(Float)
 
 
+class ArchiveCandle(Base):
+    """
+    Daily data archive (17 Dec 2026): 5-minute futures candles with OI, and the
+    5-minute candles of the ATM option and one strike either side (CALL and
+    PUT, the expiry the scanner would trade), for every F&O stock and index.
+    Kite drops expired contracts and the backtest has no OI history, so this
+    builds our own. Never purged. See archive.py.
+    """
+    __tablename__ = "archive_candles"
+    id = Column(Integer, primary_key=True)
+    trade_date = Column(Date, index=True)
+    kind = Column(String(4), index=True)        # FUT | CE | PE
+    symbol = Column(String, index=True)          # underlying, as the scanner names it
+    tradingsymbol = Column(String)
+    token = Column(Integer, index=True)
+    expiry = Column(Date)
+    strike = Column(Float)
+    strike_pos = Column(Integer)                 # options: -1 / 0 (ATM) / +1 strike step
+    timestamp = Column(DateTime, index=True)
+    open = Column(Float)
+    high = Column(Float)
+    low = Column(Float)
+    close = Column(Float)
+    volume = Column(Float)
+    oi = Column(Float)
+
+
 class Candle(Base):
     """
     Stored OHLCV. A closed bar never changes, so it is fetched once and reused

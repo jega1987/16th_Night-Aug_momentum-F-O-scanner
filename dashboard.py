@@ -172,6 +172,8 @@ async def dashboard(request: Request,
     Internal Server Error with no way to tell what broke.
     """
     tf = tf if tf in ("5m", "15m", ONE_HOUR_TF) else cfg.TIMEFRAME
+    if not cfg.SCAN_15M_ENABLED:
+        tf = ONE_HOUR_TF          # One Hour only (17 Dec 2026)
     render_error: Optional[str] = None
 
     def safe(label: str, fn, default):
@@ -220,11 +222,19 @@ async def dashboard(request: Request,
                    .filter(Signal.timeframe == tf, Signal.timestamp >= today_start())
                    .all()),
         [])
-    recent = safe(
-        "recent signals",
-        lambda: (db.query(Signal).filter(Signal.timeframe == tf)
-                   .order_by(Signal.timestamp.desc()).limit(15).all()),
-        [])
+    def load_recent():
+        q = db.query(Signal).filter(Signal.timeframe == tf)
+        if tf == ONE_HOUR_TF:
+            # Last two trading days (today and the one before), plus any trade
+            # still open from earlier (17 Dec 2026).
+            from sqlalchemy import or_
+            cutoff = _prev_market_day_start()
+            return (q.filter(or_(Signal.timestamp >= cutoff, Signal.status.in_(list(OPEN_STATES))))
+                     .order_by(Signal.timestamp.desc()).limit(60).all())
+        return q.order_by(Signal.timestamp.desc()).limit(15).all()
+
+    recent = safe("recent signals", load_recent, [])
+    ready = safe("ready list", _ready_list, None) if tf == ONE_HOUR_TF else None
     symbols_filter = _parse_symbol_filter(symbol)
 
     def load_logs():
@@ -271,6 +281,8 @@ async def dashboard(request: Request,
         "win_rate": round(len(wins) / len(closed) * 100, 1) if closed else 0.0,
         "total_pnl": round(sum(s.pnl or 0 for s in closed), 2),
         "recent_signals": recent,
+        "ready": ready,
+        "only_one_hour": not cfg.SCAN_15M_ENABLED,
         "scan_logs": logs,
         "scan_symbol_filter": symbol or "",
         "stale_symbols": stale_symbols,
@@ -340,6 +352,34 @@ def _ban_list() -> list:
         return sorted(banlist.banned_today())
     except Exception:
         return []
+
+
+def _prev_market_day_start():
+    """Start of the trading day before today (weekends / holidays skipped)."""
+    from datetime import timedelta
+    day = today_start() - timedelta(days=1)
+    for _ in range(10):
+        if MarketClock.is_market_day(day.replace(hour=12)):
+            return day
+        day -= timedelta(days=1)
+    return today_start() - timedelta(days=1)
+
+
+def _ready_list():
+    """'Ready to break out' list the worker publishes each One Hour scan."""
+    try:
+        import livestate
+        data = livestate.get_ready_list()
+    except Exception:
+        data = None
+    if not data:
+        return None
+    try:
+        from datetime import datetime
+        data["at_label"] = datetime.fromisoformat(data["at"]).strftime("%d-%m %H:%M")
+    except Exception:
+        data["at_label"] = str(data.get("at", ""))[:16]
+    return data
 
 
 def _live_status() -> dict:
@@ -466,7 +506,10 @@ async def api_stats(tf: str = Query(default=None), _=Depends(require_token)):
 async def api_scan_now(force: bool = Query(default=True), _=Depends(require_token)):
     """Run a scan immediately, ignoring the market-hours gate by default."""
     try:
-        created = await scanner.run_cycle(force=force)
+        if cfg.SCAN_15M_ENABLED:
+            created = await scanner.run_cycle(force=force)
+        else:
+            created = await scanner.run_onehour_cycle()
         state.last_scan_at = now_naive()
         state.scan_count += 1
         return {"ok": True, "signals_created": len(created),
@@ -498,7 +541,7 @@ async def performance_page(request: Request,
                            tf: str = Query(default=None),
                            token: Optional[str] = Query(default=None),
                            _=Depends(require_token)):
-    tf = tf if tf in ("5m", "15m", ONE_HOUR_TF) else cfg.TIMEFRAME
+    tf = tf if tf in ("5m", "15m", ONE_HOUR_TF) else (cfg.TIMEFRAME if cfg.SCAN_15M_ENABLED else ONE_HOUR_TF)
     report = analytics.full_report(days, tf)
     ctx = {
         "timeframe": tf, "days": days, "token": token or "",
@@ -509,8 +552,10 @@ async def performance_page(request: Request,
 
 
 def _pnl_filter(period, date_from, date_to, group, symbol, asset, side, result, exit, basis,
-                strategy="15m", index="all"):
+                strategy=None, index="all"):
     import pnl_report
+    if not strategy:
+        strategy = "15m" if cfg.SCAN_15M_ENABLED else "1h"
     return pnl_report.PnlFilter(period=period, date_from=date_from or None, date_to=date_to or None,
                                 group=group, symbol=symbol or "", asset=asset, side=side,
                                 result=result, exit=exit, basis=basis, strategy=strategy,
@@ -535,7 +580,7 @@ async def pnl_page(request: Request,
                    symbol: Optional[str] = Query(default=None), asset: str = Query(default="all"),
                    side: str = Query(default="all"), result: str = Query(default="all"),
                    exit: str = Query(default="all"), basis: str = Query(default="option"),
-                   strategy: str = Query(default="15m"), index: str = Query(default="all"),
+                   strategy: str = Query(default=None), index: str = Query(default="all"),
                    token: Optional[str] = Query(default=None), _=Depends(require_token)):
     """Signals and P&L with date range, grouping and filters - for the BB scanner (15 min / one
     hour) or, from the strategy dropdown, the Nifty/BNF fixed points bot."""
@@ -558,7 +603,11 @@ async def controls_page(request: Request, token: Optional[str] = Query(default=N
 @app.get("/watch")
 async def watch_page(request: Request, days: int = Query(default=60, ge=1, le=365),
                      token: Optional[str] = Query(default=None), _=Depends(require_token)):
-    """Watch-only setups (never traded) and how they would have done."""
+    """Watch-only setups (never traded) and how they would have done.
+    Removed from the dashboard 17 Dec 2026 (user): the page now redirects to
+    the main page; the stored watch_signals rows are kept."""
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse("/" + (f"?token={token}" if token else ""), status_code=307)
     import watch
     try:
         watch.update_outcomes()
@@ -578,7 +627,7 @@ async def api_pnl(period: str = Query(default="month"), date_from: Optional[str]
                   symbol: Optional[str] = Query(default=None), asset: str = Query(default="all"),
                   side: str = Query(default="all"), result: str = Query(default="all"),
                   exit: str = Query(default="all"), basis: str = Query(default="option"),
-                   strategy: str = Query(default="15m"), index: str = Query(default="all"),
+                   strategy: str = Query(default=None), index: str = Query(default="all"),
                   _=Depends(require_token)):
     f = _pnl_filter(period, date_from, date_to, group, symbol, asset, side, result, exit, basis, strategy, index)
     data = await _pnl_data(f)

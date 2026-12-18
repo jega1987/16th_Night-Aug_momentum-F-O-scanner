@@ -141,7 +141,7 @@
     {% if token %}<input type="hidden" name="token" value="{{ token }}">{% endif %}
     <label class="lbl" for="stratSel">strategy</label>
     <select name="strategy" id="stratSel" onchange="this.form.submit()">
-      <option value="15m" {% if f.strategy == '15m' %}selected{% endif %}>F&amp;O + Index BB · 15 min</option>
+      <option value="15m" {% if f.strategy == '15m' %}selected{% endif %}>F&amp;O + Index BB · 15 min (history)</option>
       <option value="1h" {% if f.strategy == '1h' %}selected{% endif %}>F&amp;O + Index BB · One hour</option>
       {% if fixed_points_on %}<option value="fixed" {% if f.strategy == 'fixed' %}selected{% endif %}>Nifty/BNF Fixed Points</option>{% endif %}
     </select>

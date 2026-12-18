@@ -1,7 +1,10 @@
 """
 Housekeeping: keep the database to what the scanner and dashboard use.
 
-  scan_logs, index_snapshots, oi_snapshots  -> RETENTION_SCAN_DAYS (30)
+  index_snapshots                           -> RETENTION_SCAN_DAYS (30)
+  scan_logs                                 -> RETENTION_SCANLOG_DAYS (365, from 17 Dec 2026)
+  oi_snapshots                              -> RETENTION_OI_DAYS (0 = never, from 17 Dec 2026)
+  archive_candles                           -> never (archive.py)
   candles                                   -> RETENTION_CANDLE_DAYS (90),
                                                and never bars stamped after 15:29
   iv_snapshots                              -> IV_RANK_LOOKBACK_DAYS + 10
@@ -28,9 +31,9 @@ logger = logging.getLogger(__name__)
 def purge(dry_run: bool = False) -> Dict[str, int]:
     now = now_naive()
     plan = [
-        ("scan_logs", ScanLog, ScanLog.timestamp, cfg.RETENTION_SCAN_DAYS),
+        ("scan_logs", ScanLog, ScanLog.timestamp, cfg.RETENTION_SCANLOG_DAYS),
         ("index_snapshots", IndexSnapshot, IndexSnapshot.timestamp, cfg.RETENTION_SCAN_DAYS),
-        ("oi_snapshots", OISnapshot, OISnapshot.timestamp, cfg.RETENTION_SCAN_DAYS),
+        ("oi_snapshots", OISnapshot, OISnapshot.timestamp, cfg.RETENTION_OI_DAYS),
         ("candles", Candle, Candle.timestamp, cfg.RETENTION_CANDLE_DAYS),
         ("iv_snapshots", IVSnapshot, IVSnapshot.timestamp, cfg.IV_RANK_LOOKBACK_DAYS + 10),
         ("signals", Signal, Signal.timestamp, cfg.RETENTION_SIGNAL_DAYS),
