@@ -229,6 +229,8 @@ async def dashboard(request: Request,
             # still open from earlier (17 Dec 2026).
             from sqlalchemy import or_
             cutoff = _prev_market_day_start()
+            if cfg.dashboard_since() is not None:
+                cutoff = max(cutoff, cfg.dashboard_since())
             return (q.filter(or_(Signal.timestamp >= cutoff, Signal.status.in_(list(OPEN_STATES))))
                      .order_by(Signal.timestamp.desc()).limit(60).all())
         return q.order_by(Signal.timestamp.desc()).limit(15).all()
@@ -301,8 +303,10 @@ async def dashboard(request: Request,
 async def api_signals(tf: str = Query(default=None), limit: int = Query(default=50, le=200),
                       db: Session = Depends(get_db), _=Depends(require_token)):
     tf = tf if tf in ("5m", "15m", ONE_HOUR_TF) else cfg.TIMEFRAME
-    rows = (db.query(Signal).filter(Signal.timeframe == tf)
-              .order_by(Signal.timestamp.desc()).limit(limit).all())
+    q = db.query(Signal).filter(Signal.timeframe == tf)
+    if cfg.dashboard_since() is not None:
+        q = q.filter(Signal.timestamp >= cfg.dashboard_since())
+    rows = q.order_by(Signal.timestamp.desc()).limit(limit).all()
     return [{
         "id": r.id, "time": r.timestamp.strftime("%d-%m %H:%M") if r.timestamp else None,
         "symbol": r.symbol, "direction": r.direction, "entry": r.entry,
@@ -317,9 +321,10 @@ async def api_signals(tf: str = Query(default=None), limit: int = Query(default=
 async def api_equity(tf: str = Query(default=None), db: Session = Depends(get_db),
                      _=Depends(require_token)):
     tf = tf if tf in ("5m", "15m", ONE_HOUR_TF) else cfg.TIMEFRAME
-    rows = (db.query(Signal)
-              .filter(Signal.timeframe == tf, Signal.status.in_(CLOSED_STATES))
-              .order_by(Signal.timestamp).all())
+    q = db.query(Signal).filter(Signal.timeframe == tf, Signal.status.in_(CLOSED_STATES))
+    if cfg.dashboard_since() is not None:
+        q = q.filter(Signal.timestamp >= cfg.dashboard_since())
+    rows = q.order_by(Signal.timestamp).all()
     curve, running = [], 0.0
     for r in rows:
         running += r.pnl or 0

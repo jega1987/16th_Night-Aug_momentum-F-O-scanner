@@ -104,6 +104,10 @@ def load(f: PnlFilter) -> List[Signal]:
         from database import not_one_hour
         from config import ONE_HOUR_TF
         q = q.filter(Signal.timeframe == ONE_HOUR_TF) if f.strategy == "1h" else q.filter(not_one_hour())
+        # Dashboard history start (DASHBOARD_FROM) - display only.
+        since = cfg.dashboard_since()
+        if since is not None:
+            q = q.filter(Signal.timestamp >= since)
         # A trade belongs to the window if it was opened in it or closed in it.
         if start is not None:
             q = q.filter((Signal.timestamp >= start) | (Signal.exit_time >= start))

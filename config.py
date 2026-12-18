@@ -395,6 +395,20 @@ class StrategyConfig:
     # Dashboard "Ready to break out": stocks in a qualifying 1-hour squeeze that
     # has not broken yet, with the score they would get if they broke now.
     READY_LIST: bool = _bool("READY_LIST", True)
+    # Dashboard history starts here (YYYY-MM-DD, user 18 Dec 2026: "delete the
+    # history before 16 Dec, only for the dashboard"). Display only - nothing is
+    # deleted from the database. Empty = show everything.
+    DASHBOARD_FROM: str = os.getenv("DASHBOARD_FROM", "").strip()
+
+    def dashboard_since(self):
+        """datetime the dashboard history starts at, or None."""
+        from datetime import datetime
+        if not self.DASHBOARD_FROM:
+            return None
+        try:
+            return datetime.strptime(self.DASHBOARD_FROM[:10], "%Y-%m-%d")
+        except ValueError:
+            return None
     ONEHOUR_SQUEEZE_TF: str = os.getenv("ONEHOUR_SQUEEZE_TF", "60m")
     ONEHOUR_TRAIL_TF: str = os.getenv("ONEHOUR_TRAIL_TF", "60m")
     ONEHOUR_MAX_OPEN: int = _int("ONEHOUR_MAX_OPEN", 0)          # 0 = same as MAX_OPEN_POSITIONS
