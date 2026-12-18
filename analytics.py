@@ -71,6 +71,9 @@ def _load(days: int = None, timeframe: str = None, symbol: str = None) -> List[S
             q = q.filter(Signal.symbol == symbol)
         if days:
             q = q.filter(Signal.timestamp >= now_naive() - timedelta(days=days))
+        since = cfg.dashboard_since()      # dashboard history start, display only
+        if since is not None:
+            q = q.filter(Signal.timestamp >= since)
         return q.order_by(Signal.timestamp).all()
 
 
