@@ -254,6 +254,7 @@
     {% if ready %}
     <span class="pill live num">{{ ready.count }} stock{{ '' if ready.count == 1 else 's' }} in a 1-hour squeeze</span>
     <span class="pill {% if ready.score_ok %}live{% endif %} num">{{ ready.score_ok }} with score ≥ {{ '{:.2f}'.format(ready.min_score) }}</span>
+    {% if ready.premarket %}<span class="pill num">before the open · prices from the last close</span>{% endif %}
     <span class="lbl">updated {{ ready.at_label }} · score if it broke out now (volume and ADX are checked on the breakout bar)</span>
     {% endif %}
   </div>

@@ -198,6 +198,13 @@ async def job_premarket_backfill():
         logger.info("[Backfill] %s", store.stats())
     except Exception as exc:
         logger.error("[Backfill] Failed: %s", exc)
+    # Pre-market "Ready to break out" list from the previous session's 1-hour
+    # candles (18 Dec 2026), so the dashboard shows coiled stocks before 09:15.
+    if cfg.READY_LIST and cfg.ONEHOUR_ENABLED:
+        try:
+            await scanner.run_onehour_cycle(ready_only=True)
+        except Exception:
+            logger.exception("[1H] Pre-market ready list failed")
 
 
 async def job_sample_iv():

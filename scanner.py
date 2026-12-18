@@ -293,13 +293,13 @@ class IndexScanner:
                 r["score_ok"] = False
                 r["blocked"] = "sector against"
 
-    def _publish_ready(self, ready: List[Dict], scanned: int) -> None:
+    def _publish_ready(self, ready: List[Dict], scanned: int, premarket: bool = False) -> None:
         """Ready-to-break-out list -> Redis for the dashboard (17 Dec 2026)."""
         ready = sorted(ready, key=lambda r: (not r.get("score_ok"), -(r.get("score") or 0),
                                              r.get("dist_pct") if r.get("dist_pct") is not None else 99))
         payload = {"at": now_naive().isoformat(timespec="seconds"), "scanned": scanned,
                    "count": len(ready), "score_ok": sum(1 for r in ready if r.get("score_ok")),
-                   "min_score": cfg.EQ_MIN_COMPOSITE, "rows": ready}
+                   "min_score": cfg.EQ_MIN_COMPOSITE, "premarket": premarket, "rows": ready}
         self.last_ready = payload
         try:
             import livestate
@@ -308,7 +308,7 @@ class IndexScanner:
             logger.debug("[Ready] publish skipped: %s", exc)
 
     # ------------------------------------------------------------------ #
-    async def run_onehour_cycle(self) -> List[Dict]:
+    async def run_onehour_cycle(self, ready_only: bool = False) -> List[Dict]:
         """
         One Hour paper track (7 Nov 2026), run right after the 15m cycle so it
         can never delay a 15m signal. Same filters, entry checks, option plan
@@ -316,10 +316,17 @@ class IndexScanner:
         rules. Own caps (ONEHOUR_MAX_PER_DAY / ONEHOUR_MAX_OPEN); signals are
         saved as timeframe "1h" and kept out of every 15m count and alert.
         """
-        if not cfg.ONEHOUR_ENABLED or not self.engine or not MarketClock.is_market_open():
+        # ready_only (18 Dec 2026): the pre-market run - builds the "Ready to break
+        # out" list from the previous session's candles, never creates a signal.
+        if not cfg.ONEHOUR_ENABLED or not self.engine:
+            return []
+        if ready_only:
+            if not cfg.READY_LIST:
+                return []
+        elif not MarketClock.is_market_open():
             return []
         import livestate
-        if livestate.kill_switch_on():
+        if livestate.kill_switch_on() and not ready_only:
             return []
         max_day = cfg.ONEHOUR_MAX_PER_DAY or cfg.MAX_SIGNALS_PER_DAY
         max_open = cfg.ONEHOUR_MAX_OPEN or cfg.MAX_OPEN_POSITIONS
@@ -332,7 +339,7 @@ class IndexScanner:
                    max_open - open_now if max_open > 0 else 10 ** 6)
         if room <= 0 and not cfg.READY_LIST:
             return []
-        room = max(0, room)
+        room = 0 if ready_only else max(0, room)
         try:
             import banlist
             watchlist = [s for s in self.symbols() if not banlist.is_banned(s)]
@@ -354,7 +361,11 @@ class IndexScanner:
                 await asyncio.to_thread(self._write_scan_logs, buf)
         if cfg.READY_LIST:
             await self._tag_ready_sectors(ready or [])
-            self._publish_ready(ready or [], len(watchlist))
+            self._publish_ready(ready or [], len(watchlist), premarket=ready_only)
+        if ready_only:
+            logger.info("[1H] Pre-market ready list - %d stock(s) in a 1-hour squeeze, %d checked in %.1fs",
+                        len(ready or []), len(watchlist), _t.monotonic() - t0)
+            return []
         if not cfg.SCAN_15M_ENABLED:
             # One Hour only: this cycle is the scan the dashboard reports.
             self.last_scan_at = now_naive()
