@@ -443,8 +443,19 @@ class FilterEngine:
         """
         cand_n = max(1, self.cfg.SWEEP_MAX_BARS)
         ref_n = max(2, self.cfg.SWEEP_LOOKBACK)
+        # 19 Dec 2026 study: most live "sweeps" came from the 09:15 candle, often
+        # measured against the previous session's last bars (an opening range,
+        # not a stop hunt). SWEEP_SESSION_ONLY: reference and candidate bars must
+        # be from today's session. SWEEP_SKIP_OPEN: the 09:15 bar can't be a sweep.
+        if getattr(self.cfg, "SWEEP_SESSION_ONLY", False) and len(df):
+            ts = pd.to_datetime(df["timestamp"])
+            df = df[ts.dt.date == ts.iloc[-1].date()]
         if len(df) < cand_n + ref_n + 1:
             return False
+        if getattr(self.cfg, "SWEEP_SKIP_OPEN", False):
+            ts = pd.to_datetime(df["timestamp"])
+            is_open = (ts.dt.hour == 9) & (ts.dt.minute == 15)
+            df = df.assign(_open=is_open.values)
 
         ref = df.iloc[-(cand_n + ref_n):-cand_n]
         candidates = df.iloc[-cand_n:]
@@ -452,11 +463,15 @@ class FilterEngine:
         if direction == "LONG":
             level = float(ref["low"].min())
             for _, bar in candidates.iterrows():
+                if bar.get("_open", False):
+                    continue
                 if bar["low"] < level <= bar["close"]:
                     return True
         else:
             level = float(ref["high"].max())
             for _, bar in candidates.iterrows():
+                if bar.get("_open", False):
+                    continue
                 if bar["high"] > level >= bar["close"]:
                     return True
         return False

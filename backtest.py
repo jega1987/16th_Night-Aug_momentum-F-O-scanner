@@ -387,6 +387,8 @@ class SymbolBacktest:
                 getattr(c, "BT_SQZ_TF", "15m"), getattr(c, "ONE_BREAK_PER_COIL", False),
                 getattr(c, "FIRST_BREAK_FULL_MEMORY", False), getattr(c, "GAP_MODE", "reject"),
                 getattr(c, "SESSION_REARM", False),
+                getattr(c, "SWEEP_SESSION_ONLY", False), getattr(c, "SWEEP_SKIP_OPEN", False),
+                json.dumps(c.FACTOR_WEIGHTS, sort_keys=True),
                 # stop placement is computed inside the cached evaluation, so every
                 # setting it reads must be part of the key (2 Dec: SL-width variants
                 # silently reused the default stops)
@@ -1290,6 +1292,18 @@ PRESETS = {
     # 19 Dec (user): breakouts missed like WAAREEENER 17-18 Dec (weak break,
     # coil memory ran out overnight, real move at the next open). Base = live
     # One Hour incl. the sector gate (live from 18 Dec).
+    # 19 Dec (user): live sweeps mostly come from the 09:15 candle / overnight
+    # window. Base = live One Hour with sector gate. Composite without a sweep is
+    # 0.7125 (OI neutral), so a lost sweep usually means no trade.
+    "sweep1h": [
+        ("1h-live", dict(_LIVE1H, BT_SECTOR_GATE="against")),
+        ("1h-sweep-session", dict(_LIVE1H, BT_SECTOR_GATE="against", SWEEP_SESSION_ONLY=True)),
+        ("1h-sweep-noopen", dict(_LIVE1H, BT_SECTOR_GATE="against", SWEEP_SKIP_OPEN=True)),
+        ("1h-sweep-both", dict(_LIVE1H, BT_SECTOR_GATE="against", SWEEP_SESSION_ONLY=True, SWEEP_SKIP_OPEN=True)),
+        ("1h-sweep-off", dict(_LIVE1H, BT_SECTOR_GATE="against", FACTOR_WEIGHTS=dict(
+            direction=0.18, squeeze=0.17, volume=0.15, adx=0.10, rsi=0.10, structure=0.10, sweep=0.0,
+            oi=0.07, htf=0.05))),
+    ],
     "missed1h": [
         ("1h-live", dict(_LIVE1H, BT_SECTOR_GATE="against")),
         ("1h-mem14", dict(_LIVE1H, BT_SECTOR_GATE="against", COIL_MEMORY_BARS=14)),

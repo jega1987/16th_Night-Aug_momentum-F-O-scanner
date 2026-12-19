@@ -137,6 +137,8 @@ class StrategyConfig:
     # ---------- confluence ----------
     SWEEP_LOOKBACK: int = _int("SWEEP_LOOKBACK", 10)
     SWEEP_MAX_BARS: int = _int("SWEEP_MAX_BARS", 3)
+    SWEEP_SESSION_ONLY: bool = _bool("SWEEP_SESSION_ONLY", False)
+    SWEEP_SKIP_OPEN: bool = _bool("SWEEP_SKIP_OPEN", False)
     SWING_N: int = _int("SWING_N", 3)
     VOLUME_MULT: float = _float("VOLUME_MULT", 1.5)
     VOLUME_MA_LEN: int = _int("VOLUME_MA_LEN", 20)
