@@ -297,7 +297,8 @@ class SymbolBacktest:
                 st = breakout_states(q, self.d5, in_s.reset_index(drop=True),
                                      dur_s.reset_index(drop=True), cfg.MIN_SQUEEZE_BARS,
                                      cfg.COIL_MEMORY_BARS, cfg.BREAKOUT_VALID_BARS,
-                                     cfg.SQUEEZE_RANGE_MAX_BARS)
+                                     cfg.SQUEEZE_RANGE_MAX_BARS,
+                                     session_rearm=bool(getattr(cfg, "SESSION_REARM", False)))
                 elig |= st["eligible"].to_numpy(dtype=bool)
             stamps = pd.to_datetime(self.d5["timestamp"])
             out = []
@@ -385,6 +386,7 @@ class SymbolBacktest:
                 c.BREAKOUT_MODE, c.COIL_MEMORY_BARS, c.BREAKOUT_VALID_BARS,
                 getattr(c, "BT_SQZ_TF", "15m"), getattr(c, "ONE_BREAK_PER_COIL", False),
                 getattr(c, "FIRST_BREAK_FULL_MEMORY", False), getattr(c, "GAP_MODE", "reject"),
+                getattr(c, "SESSION_REARM", False),
                 # stop placement is computed inside the cached evaluation, so every
                 # setting it reads must be part of the key (2 Dec: SL-width variants
                 # silently reused the default stops)
@@ -1285,6 +1287,16 @@ PRESETS = {
     # Same switches on the One Hour track (gate 4 left out: longer coils did not
     # help the live 1H trades; add MIN_SQUEEZE_BARS variants here to check).
     # 17 Dec (user): One Hour only, volume 3x stocks / 2.5x index (live 2x / VOLUME_MULT).
+    # 19 Dec (user): breakouts missed like WAAREEENER 17-18 Dec (weak break,
+    # coil memory ran out overnight, real move at the next open). Base = live
+    # One Hour incl. the sector gate (live from 18 Dec).
+    "missed1h": [
+        ("1h-live", dict(_LIVE1H, BT_SECTOR_GATE="against")),
+        ("1h-mem14", dict(_LIVE1H, BT_SECTOR_GATE="against", COIL_MEMORY_BARS=14)),
+        ("1h-rearm", dict(_LIVE1H, BT_SECTOR_GATE="against", SESSION_REARM=True)),
+        ("1h-mem14-rearm", dict(_LIVE1H, BT_SECTOR_GATE="against", COIL_MEMORY_BARS=14, SESSION_REARM=True)),
+        ("1h-mem21-rearm", dict(_LIVE1H, BT_SECTOR_GATE="against", COIL_MEMORY_BARS=21, SESSION_REARM=True)),
+    ],
     "vol1h": [
         ("1h-live", dict(_LIVE1H)),
         ("1h-vol3", dict(_LIVE1H, EQ_VOLUME_MULT=3.0, VOLUME_MULT=2.5)),

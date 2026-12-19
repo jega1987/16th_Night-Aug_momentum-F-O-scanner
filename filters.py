@@ -377,7 +377,8 @@ class FilterEngine:
             st = breakout_states(base, df.iloc[-n5:], in_sqz, sqz_dur,
                                  cfg.MIN_SQUEEZE_BARS, cfg.COIL_MEMORY_BARS,
                                  cfg.BREAKOUT_VALID_BARS, cfg.SQUEEZE_RANGE_MAX_BARS,
-                                 one_break=bool(getattr(cfg, "ONE_BREAK_PER_COIL", False))).iloc[-1]
+                                 one_break=bool(getattr(cfg, "ONE_BREAK_PER_COIL", False)),
+                                 session_rearm=bool(getattr(cfg, "SESSION_REARM", False))).iloc[-1]
             rank = {"breakout": 0, "stale": 1, "inside": 2, "compressing": 3, "none": 4}[st["state"]]
             if chosen is None or rank < chosen[0]:
                 chosen = (rank, name, st, in_sqz, sqz_dur, fired)

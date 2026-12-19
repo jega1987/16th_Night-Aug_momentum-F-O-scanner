@@ -438,6 +438,7 @@ class StrategyConfig:
     # First-break replay options (14 Nov 2026 backtest). Off for the 15m track.
     FIRST_BREAK_FULL_MEMORY: bool = _bool("FIRST_BREAK_FULL_MEMORY", False)
     ONE_BREAK_PER_COIL: bool = _bool("ONE_BREAK_PER_COIL", False)
+    SESSION_REARM: bool = _bool("SESSION_REARM", False)
     SECTOR_SOURCE_URL: str = os.getenv(
         "SECTOR_SOURCE_URL", "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv")
     # ---------- data retention (retention.py, daily after the close) ----------

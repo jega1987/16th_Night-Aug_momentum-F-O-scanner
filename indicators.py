@@ -284,7 +284,7 @@ def bar_done_times(q: pd.DataFrame, session_close=(15, 30)) -> np.ndarray:
 
 def breakout_states(q: pd.DataFrame, d5: pd.DataFrame, in_sqz: pd.Series, duration: pd.Series,
                     min_bars: int, memory_bars: int, valid_bars: int, max_range_bars: int = 20,
-                    one_break: bool = False):
+                    one_break: bool = False, session_rearm: bool = False):
     """
     First-breakout tracking with coil memory (rules of 1 Nov 2026).
 
@@ -329,7 +329,13 @@ def breakout_states(q: pd.DataFrame, d5: pd.DataFrame, in_sqz: pd.Series, durati
     closes = d5["close"].to_numpy(dtype=float)
     rng_cache = {}
     cur_key, frozen, first = None, None, None
+    days5 = pd.to_datetime(d5["timestamp"]).dt.date.to_numpy() if session_rearm else None
     for i in range(n5):
+        # session_rearm (19 Dec 2026 study, WAAREEENER 17-18 Dec): a breakout
+        # that went stale on one day gets a fresh valid_bars window at the next
+        # session's open if price is still outside the frozen range.
+        if session_rearm and i > 0 and days5[i] != days5[i - 1] and first is not None:
+            first = None
         k = pos[i] - 1
         if k < 0:
             cur_key = None
