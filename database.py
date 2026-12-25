@@ -178,6 +178,33 @@ class Signal(Base):
 
 
 
+class LiveOrder(Base):
+    """
+    Real broker orders (17-25 Dec 2026, user decision to trade live). One row
+    per order sent to Zerodha: the entry BUY, the exchange stop-loss SELL and
+    the exit SELL of each live option position, linked to its paper signal.
+    """
+    __tablename__ = "live_orders"
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime, default=now_naive, index=True)
+    trade_date = Column(Date, index=True)
+    signal_id = Column(Integer, index=True)
+    leg = Column(String)                 # ENTRY | SL | EXIT | TEST
+    side = Column(String)                # BUY | SELL
+    exchange = Column(String)
+    tradingsymbol = Column(String)
+    qty = Column(Integer)
+    order_type = Column(String)          # LIMIT | SL
+    price = Column(Float)
+    trigger_price = Column(Float)
+    order_id = Column(String, index=True)
+    status = Column(String)              # PLACED | OPEN | COMPLETE | CANCELLED | REJECTED | ERROR
+    filled_qty = Column(Integer, default=0)
+    avg_price = Column(Float)
+    message = Column(String)
+    updated_at = Column(DateTime)
+
+
 class FillCheck(Base):
     """What a real order would have filled at, sampled from the live book
     0-60 s after each paper option fill (fill_check.py, 22 Nov 2026)."""
