@@ -10,6 +10,7 @@ Lifecycle
     RUNNING  -> TP1 (and maybe TP2) banked, remainder trailing
     TP3 | SL | TRAIL-PROFIT | TRAIL-STOP | ST-FLIP | SQUAREOFF -> closed
 """
+import asyncio
 import logging
 import math
 from datetime import date, time, timedelta
@@ -31,6 +32,19 @@ class SignalEngine:
         self.notifier = notifier
         self.options = options
         self._fills = None
+        self._live = None
+
+    def live(self):
+        """Real-order mirror (live_orders.py); None unless LIVE_TRADING."""
+        if not cfg.LIVE_TRADING:
+            return None
+        if self._live is None:
+            feed = getattr(self, "feed", None) or getattr(self.options, "feed", None)
+            if feed is None:
+                return None
+            from live_orders import LiveTrader
+            self._live = LiveTrader(feed, self.notifier)
+        return self._live
 
     def _fill_checker(self):
         """Live-fill sampler (fill_check.py); None without a Kite feed."""
@@ -306,6 +320,9 @@ class SignalEngine:
             self.after_new_signal()
         except Exception as exc:
             logger.warning("[Engine] Could not start tick tracking for %s: %s", payload["symbol"], exc)
+        lt = self.live()
+        if lt:
+            asyncio.create_task(lt.on_signal(dict(payload)))
         if self.notifier and self._alerts_for(payload):
             await self.notifier.send_signal(payload)
         return payload
@@ -635,6 +652,12 @@ class SignalEngine:
             self._load_positions()
         live = list(self._pos.values())
         if not live:
+            lt = self.live()
+            if lt:
+                try:
+                    await lt.reconcile()
+                except Exception as exc:
+                    logger.warning("[Engine] live reconcile failed: %s", exc)
             return []
         for s in live:
             self._token_for(feed, s)
@@ -698,6 +721,12 @@ class SignalEngine:
                 if self._step(s, full=True):
                     updates.append(s)
         await self._after_step(updates)
+        lt = self.live()
+        if lt:
+            try:
+                await lt.reconcile()
+            except Exception as exc:
+                logger.warning("[Engine] live reconcile failed: %s", exc)
         return updates
 
     # ---- ticks ---------------------------------------------------------- #
@@ -791,7 +820,13 @@ class SignalEngine:
         return bool(event)
 
     async def _after_step(self, updates: List[Dict]) -> None:
+        lt = self.live()
         for s in updates:
+            if lt:
+                try:
+                    await lt.on_update(dict(s))
+                except Exception as exc:
+                    logger.warning("[Engine] live update #%s failed: %s", s.get("id"), exc)
             for ev in s.pop("_fill_events", None) or []:
                 try:
                     fc = self._fill_checker()
@@ -1131,6 +1166,13 @@ class SignalEngine:
                                 "opt_ask_now", "opt_exit_at"):
                         setattr(row, key, snap.get(key))
 
+        lt = self.live()
+        if lt:
+            for snap in closed:
+                try:
+                    await lt.on_update(dict(snap))
+                except Exception as exc:
+                    logger.warning("[Engine] live square-off #%s failed: %s", snap.get("id"), exc)
         logger.info("[Engine] Squared off %d open position(s)", len(closed))
         return closed
 

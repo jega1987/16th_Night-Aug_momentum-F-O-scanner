@@ -1,0 +1,551 @@
+"""
+Real Zerodha orders for the paper signals (25 Dec 2026, user decision).
+
+The paper engine stays the single source of truth for WHEN to enter and exit;
+this module mirrors those moments with real option orders:
+
+  entry   paper signal created (One Hour track, option not blocked)
+          -> BUY LIMIT just above the ask; re-priced, then cancelled if unfilled
+  stop    once the buy fills -> SELL SL (stop-limit) at the paper premium stop,
+          kept in step with the paper stop (break-even after T1, T1 after T2,
+          Supertrend trail); re-placed each morning while the trade is carried
+  exit    paper trade closes (stop, T3, Supertrend flip, 15:20 same-day close,
+          max hold) -> cancel the SL, SELL LIMIT just below the bid, re-priced
+          until filled
+
+With LIVE_LOTS=1 a lot cannot be split, so the paper T1/T2 part-exits are not
+mirrored: the whole lot is held and protected by the moving stop until the
+paper trade's final exit.
+
+Guards: LIVE_TRADING switch, kill switch (dashboard), daily loss limit
+(LIVE_DAILY_LOSS_LIMIT, realised + open), LIVE_MAX_OPEN, funds check, market
+hours. Orders go through KITE_ORDER_PROXY (the registered static IP).
+
+Manual check:  python live_orders.py --test-order [SYMBOL]
+  places one BUY LIMIT far below the market for the nearest ATM CE of SYMBOL
+  (default NIFTY 50), then cancels it - proves the static IP route works.
+"""
+import asyncio
+import logging
+import math
+import sys
+from datetime import date, datetime, time as dtime
+from typing import Dict, Optional
+
+from clock import now_naive
+from config import cfg, ONE_HOUR_TF
+from database import LiveOrder, session_scope
+
+logger = logging.getLogger(__name__)
+
+TERMINAL = {"COMPLETE", "CANCELLED", "REJECTED"}
+
+
+def round_tick(px: float, tick: float, up: bool) -> float:
+    tick = tick or 0.05
+    n = px / tick
+    n = math.ceil(n - 1e-9) if up else math.floor(n + 1e-9)
+    return round(max(tick, n * tick), 2)
+
+
+def track_of(signal: Dict) -> str:
+    return "1h" if signal.get("timeframe") == ONE_HOUR_TF else "15m"
+
+
+class LiveTrader:
+    def __init__(self, feed=None, notifier=None):
+        self.feed = feed
+        self.notifier = notifier
+        self._client = None
+        self._client_token = None
+        self._pos: Dict[int, Dict] = {}          # signal_id -> live state
+        self._loaded = False
+        self._lock = asyncio.Lock()
+        self._loss_alerted: Optional[date] = None
+
+    # ---------------------------------------------------------------- setup
+    @staticmethod
+    def enabled() -> bool:
+        return bool(cfg.LIVE_TRADING)
+
+    @staticmethod
+    def tracks():
+        return {t.strip() for t in (cfg.LIVE_TRACKS or "").split(",") if t.strip()}
+
+    def client(self):
+        """KiteConnect for ORDER calls, routed through the static-IP proxy."""
+        kite = getattr(self.feed, "kite", None)
+        token = getattr(kite, "access_token", None) if kite else None
+        if not token:
+            raise RuntimeError("Kite not signed in")
+        if self._client is None or self._client_token != token:
+            from kiteconnect import KiteConnect
+            proxies = ({"http": cfg.KITE_ORDER_PROXY, "https": cfg.KITE_ORDER_PROXY}
+                       if cfg.KITE_ORDER_PROXY else None)
+            c = KiteConnect(api_key=cfg.KITE_API_KEY, proxies=proxies, timeout=10)
+            c.set_access_token(token)
+            self._client, self._client_token = c, token
+        return self._client
+
+    async def _k(self, fn, label: str):
+        """One broker call off the event loop. Orders are never retried blindly."""
+        return await asyncio.to_thread(fn)
+
+    def contract(self, token: int) -> Optional[Dict]:
+        for exchange in ("NFO", "BFO"):
+            for row in getattr(self.feed, "_instruments", {}).get(exchange, []):
+                if int(row.get("instrument_token") or 0) == int(token):
+                    return {"exchange": exchange, "tradingsymbol": row["tradingsymbol"],
+                            "lot_size": int(row.get("lot_size") or 1),
+                            "tick": float(row.get("tick_size") or 0.05)}
+        return None
+
+    async def _say(self, text: str) -> None:
+        logger.info("[Live] %s", text)
+        if self.notifier:
+            try:
+                await self.notifier.send("LIVE: " + text)
+            except Exception:
+                pass
+
+    # ---------------------------------------------------------------- state
+    def _record(self, **kw) -> int:
+        with session_scope() as db:
+            row = LiveOrder(trade_date=now_naive().date(), updated_at=now_naive(), **kw)
+            db.add(row)
+            db.flush()
+            return row.id
+
+    @staticmethod
+    def _update(row_id: int, **kw) -> None:
+        with session_scope() as db:
+            row = db.get(LiveOrder, row_id)
+            if row:
+                for k, v in kw.items():
+                    setattr(row, k, v)
+                row.updated_at = now_naive()
+
+    def _load(self) -> None:
+        """Rebuild open live positions from live_orders after a restart."""
+        if self._loaded:
+            return
+        self._loaded = True
+        with session_scope() as db:
+            rows = db.query(LiveOrder).filter(LiveOrder.leg.in_(["ENTRY", "SL", "EXIT"])) \
+                     .order_by(LiveOrder.id).all()
+            by_sig: Dict[int, list] = {}
+            for r in rows:
+                by_sig.setdefault(r.signal_id, []).append(r)
+        for sid, legs in by_sig.items():
+            entry = next((r for r in legs if r.leg == "ENTRY" and (r.filled_qty or 0) > 0), None)
+            if not entry:
+                continue
+            sold = sum((r.filled_qty or 0) for r in legs if r.side == "SELL")
+            if sold >= (entry.filled_qty or 0):
+                continue
+            sl = [r for r in legs if r.leg == "SL" and r.status not in TERMINAL]
+            self._pos[sid] = {"sid": sid, "state": "OPEN", "exchange": entry.exchange,
+                              "tradingsymbol": entry.tradingsymbol, "qty": entry.filled_qty - sold,
+                              "buy_avg": entry.avg_price,
+                              "sl_row": sl[-1].id if sl else None,
+                              "sl_oid": sl[-1].order_id if sl else None,
+                              "sl_trigger": sl[-1].trigger_price if sl else None,
+                              "sl_date": sl[-1].trade_date if sl else None}
+        if self._pos:
+            logger.info("[Live] %d open live position(s) restored", len(self._pos))
+
+    # ---------------------------------------------------------------- guards
+    def day_pnl(self, marks: Dict[int, float] = None) -> float:
+        """
+        Today's live P&L: every sell filled today against its own buy price,
+        plus open positions at `marks` (bid) against their buy price. A trade
+        carried in from an earlier day counts in full on the day it closes.
+        """
+        today = now_naive().date()
+        with session_scope() as db:
+            sells = db.query(LiveOrder).filter(LiveOrder.trade_date == today,
+                                               LiveOrder.side == "SELL",
+                                               LiveOrder.leg != "TEST",
+                                               LiveOrder.filled_qty > 0).all()
+            sids = {r.signal_id for r in sells}
+            buys = {r.signal_id: r.avg_price for r in db.query(LiveOrder).filter(
+                LiveOrder.leg == "ENTRY", LiveOrder.signal_id.in_(sids or {-1}),
+                LiveOrder.filled_qty > 0).all()}
+            pnl = sum(((r.avg_price or 0) - (buys.get(r.signal_id) or r.avg_price or 0)) * r.filled_qty
+                      for r in sells)
+        for sid, p in self._pos.items():
+            if p.get("state") in ("OPEN", "EXITING") and p.get("buy_avg"):
+                mark = (marks or {}).get(sid) or p.get("mark") or p["buy_avg"]
+                pnl += (float(mark) - float(p["buy_avg"])) * p["qty"]
+        return round(pnl, 2)
+
+    def loss_hit(self, marks: Dict[int, float] = None) -> bool:
+        return self.day_pnl(marks) <= -abs(cfg.LIVE_DAILY_LOSS_LIMIT)
+
+    # ---------------------------------------------------------------- entry
+    async def on_signal(self, sig: Dict) -> None:
+        if not self.enabled() or track_of(sig) not in self.tracks():
+            return
+        try:
+            async with self._lock:
+                self._load()
+                await self._enter(sig)
+        except Exception as exc:
+            logger.exception("[Live] entry for #%s failed", sig.get("id"))
+            await self._say(f"{sig.get('symbol')} entry ERROR: {exc}")
+
+    async def _enter(self, sig: Dict) -> None:
+        import livestate
+        sid, sym = sig["id"], sig["symbol"]
+        why = None
+        now = now_naive()
+        if sig.get("option_blocked") or not sig.get("opt_entry") or not sig.get("opt_token"):
+            why = f"no tradable option ({sig.get('option_block_reason') or 'no premium'})"
+        elif livestate.kill_switch_on():
+            why = "kill switch on"
+        elif not (dtime(9, 15) <= now.time() <= dtime(15, 20)):
+            why = "outside market hours"
+        elif sum(1 for p in self._pos.values() if p.get("state") in ("PENDING", "OPEN")) >= cfg.LIVE_MAX_OPEN:
+            why = f"{cfg.LIVE_MAX_OPEN} live positions already open"
+        elif self.loss_hit():
+            why = f"daily loss limit ₹{cfg.LIVE_DAILY_LOSS_LIMIT:,.0f} reached"
+        if why:
+            await self._say(f"{sym} {sig.get('option_hint')} NOT traded - {why}")
+            return
+        c = self.contract(sig["opt_token"])
+        if not c:
+            await self._say(f"{sym} NOT traded - option contract {sig['opt_token']} not found")
+            return
+        qty = c["lot_size"] * max(1, cfg.LIVE_LOTS)
+        ask = float(sig.get("opt_ask_now") or sig["opt_entry"])
+        price = round_tick(ask * (1 + cfg.LIVE_ENTRY_BUFFER_PCT / 100), c["tick"], up=True)
+        # Funds (not an order endpoint - any IP).
+        try:
+            m = await self._k(lambda: self.feed.kite.margins("equity"), "margins")
+            avail = float(((m or {}).get("available") or {}).get("live_balance") or 0)
+            if avail and avail < price * qty * 1.02:
+                await self._say(f"{sym} NOT traded - funds ₹{avail:,.0f} < ₹{price * qty:,.0f}")
+                return
+        except Exception as exc:
+            logger.warning("[Live] funds check skipped: %s", exc)
+        row = self._record(signal_id=sid, leg="ENTRY", side="BUY", exchange=c["exchange"],
+                           tradingsymbol=c["tradingsymbol"], qty=qty, order_type="LIMIT",
+                           price=price, status="PLACING")
+        try:
+            oid = await self._k(lambda: self.client().place_order(
+                variety="regular", exchange=c["exchange"], tradingsymbol=c["tradingsymbol"],
+                transaction_type="BUY", quantity=qty, product=cfg.LIVE_PRODUCT,
+                order_type="LIMIT", price=price, validity="DAY", tag=cfg.LIVE_ORDER_TAG), "buy")
+        except Exception as exc:
+            self._update(row, status="ERROR", message=str(exc)[:300])
+            await self._say(f"{sym} BUY {c['tradingsymbol']} FAILED: {exc}")
+            return
+        self._update(row, order_id=str(oid), status="PLACED")
+        self._pos[sid] = {"sid": sid, "state": "PENDING", "exchange": c["exchange"],
+                          "tradingsymbol": c["tradingsymbol"], "tick": c["tick"], "qty": qty,
+                          "entry_row": row, "entry_oid": str(oid), "entry_date": now.date(),
+                          "opt_sl": float(sig["opt_sl"]) if sig.get("opt_sl") else None,
+                          "sl_trigger": None}
+        await self._say(f"{sym} BUY {qty} {c['tradingsymbol']} limit ₹{price} placed (order {oid})")
+        asyncio.create_task(self._watch_entry(sid, sig))
+
+    async def _order(self, oid: str) -> Dict:
+        hist = await self._k(lambda: self.client().order_history(oid), "history")
+        return hist[-1] if hist else {}
+
+    async def _watch_entry(self, sid: int, sig: Dict) -> None:
+        p = self._pos.get(sid)
+        if not p:
+            return
+        tries = 0
+        while True:
+            await asyncio.sleep(max(5, cfg.LIVE_ENTRY_WAIT_SEC // 3))
+            try:
+                o = await self._order(p["entry_oid"])
+            except Exception as exc:
+                logger.warning("[Live] entry status #%s: %s", sid, exc)
+                continue
+            st = o.get("status")
+            if st == "COMPLETE":
+                p.update(state="OPEN", buy_avg=float(o.get("average_price") or 0),
+                         qty=int(o.get("filled_quantity") or p["qty"]))
+                self._update(p["entry_row"], status="COMPLETE", filled_qty=p["qty"],
+                             avg_price=p["buy_avg"])
+                await self._say(f"{sig['symbol']} BOUGHT {p['qty']} {p['tradingsymbol']} @ ₹{p['buy_avg']}")
+                await self._after_fill(sid)
+                return
+            if st in ("CANCELLED", "REJECTED"):
+                self._update(p["entry_row"], status=st, message=o.get("status_message"))
+                filled = int(o.get("filled_quantity") or 0)
+                if filled > 0:                              # partial then cancelled
+                    p.update(state="OPEN", qty=filled, buy_avg=float(o.get("average_price") or 0))
+                    self._update(p["entry_row"], filled_qty=filled, avg_price=p["buy_avg"])
+                    await self._say(f"{sig['symbol']} part-filled {filled} {p['tradingsymbol']} @ ₹{p['buy_avg']}")
+                    await self._after_fill(sid)
+                else:
+                    p["state"] = "DONE"
+                    await self._say(f"{sig['symbol']} BUY {st}: {o.get('status_message') or ''}")
+                return
+            tries += 1
+            if tries >= 3:          # ~LIVE_ENTRY_WAIT_SEC passed: cancel, don't chase
+                try:
+                    await self._k(lambda: self.client().cancel_order("regular", p["entry_oid"]), "cancel")
+                except Exception as exc:
+                    logger.warning("[Live] cancel entry #%s: %s", sid, exc)
+                tries = -10         # keep polling until the cancel shows up
+
+    async def _after_fill(self, sid: int) -> None:
+        async with self._lock:
+            p = self._pos[sid]
+            if p.get("paper_closed"):
+                await self._exit(sid, p["paper_closed"], bid=p.get("mark"))
+            else:
+                await self._place_sl(sid, p.get("opt_sl"))
+
+    # ---------------------------------------------------------------- stop
+    async def _place_sl(self, sid: int, trigger: Optional[float]) -> None:
+        p = self._pos.get(sid)
+        if not p or p.get("state") != "OPEN" or not trigger:
+            if p and not trigger:
+                await self._say(f"#{sid} {p['tradingsymbol']} has NO stop price - watch it")
+            return
+        tick = p.get("tick") or 0.05
+        trig = round_tick(float(trigger), tick, up=False)
+        price = round_tick(trig * (1 - cfg.LIVE_SL_BUFFER_PCT / 100), tick, up=False)
+        row = self._record(signal_id=sid, leg="SL", side="SELL", exchange=p["exchange"],
+                           tradingsymbol=p["tradingsymbol"], qty=p["qty"], order_type="SL",
+                           price=price, trigger_price=trig, status="PLACING")
+        try:
+            oid = await self._k(lambda: self.client().place_order(
+                variety="regular", exchange=p["exchange"], tradingsymbol=p["tradingsymbol"],
+                transaction_type="SELL", quantity=p["qty"], product=cfg.LIVE_PRODUCT,
+                order_type="SL", trigger_price=trig, price=price, validity="DAY",
+                tag=cfg.LIVE_ORDER_TAG), "sl")
+        except Exception as exc:
+            self._update(row, status="ERROR", message=str(exc)[:300])
+            await self._say(f"#{sid} STOP-LOSS order FAILED for {p['tradingsymbol']}: {exc} - "
+                            f"position is unprotected at the exchange")
+            return
+        self._update(row, order_id=str(oid), status="OPEN")
+        p.update(sl_row=row, sl_oid=str(oid), sl_trigger=trig, sl_date=now_naive().date())
+        await self._say(f"#{sid} stop-loss SELL {p['qty']} {p['tradingsymbol']} trigger ₹{trig} placed")
+
+    async def _move_sl(self, sid: int, trigger: float) -> None:
+        p = self._pos[sid]
+        tick = p.get("tick") or 0.05
+        trig = round_tick(float(trigger), tick, up=False)
+        if p.get("sl_trigger") and trig <= p["sl_trigger"] + tick / 2:
+            return                                      # stops only move up
+        price = round_tick(trig * (1 - cfg.LIVE_SL_BUFFER_PCT / 100), tick, up=False)
+        try:
+            await self._k(lambda: self.client().modify_order(
+                "regular", p["sl_oid"], quantity=p["qty"], order_type="SL",
+                trigger_price=trig, price=price, validity="DAY"), "modify sl")
+            self._update(p["sl_row"], trigger_price=trig, price=price)
+            p["sl_trigger"] = trig
+            logger.info("[Live] #%s stop moved to %.2f", sid, trig)
+        except Exception as exc:
+            logger.warning("[Live] stop move #%s failed: %s", sid, exc)
+
+    # ---------------------------------------------------------------- updates
+    async def on_update(self, s: Dict) -> None:
+        """Called by the paper engine after every step that changed a trade."""
+        sid = s.get("id")
+        if not self.enabled() or sid not in self._pos:
+            return
+        try:
+            async with self._lock:
+                p = self._pos.get(sid)
+                if not p:
+                    return
+                closed = s.get("status") not in ("OPEN", "RUNNING")
+                if p["state"] == "PENDING":
+                    if closed:          # paper already out before the buy filled
+                        p["paper_closed"] = f"paper {s.get('status')} before the buy filled"
+                        p["mark"] = s.get("opt_bid_now") or s.get("opt_exit")
+                        try:
+                            await self._k(lambda: self.client().cancel_order("regular", p["entry_oid"]), "cancel")
+                        except Exception:
+                            pass        # already filled: the entry watcher sells it
+                    else:
+                        new = float(s.get("opt_trail_sl") or s.get("opt_sl") or 0)
+                        p["opt_sl"] = max(new, p.get("opt_sl") or 0) or None
+                    return
+                if p["state"] != "OPEN":
+                    return
+                if closed:
+                    await self._exit(sid, f"paper {s.get('status')}: {s.get('notes') or ''}",
+                                     bid=s.get("opt_bid_now") or s.get("opt_exit"))
+                    return
+                stop = s.get("opt_trail_sl") or s.get("opt_sl")
+                if stop and p.get("sl_oid"):
+                    await self._move_sl(sid, float(stop))
+                p["mark"] = s.get("opt_bid_now") or s.get("opt_ltp_now")
+        except Exception as exc:
+            logger.exception("[Live] update #%s failed", sid)
+            await self._say(f"#{sid} update ERROR: {exc}")
+
+    async def _exit(self, sid: int, why: str, bid: Optional[float]) -> None:
+        p = self._pos[sid]
+        # 1) the exchange stop may already have filled
+        if p.get("sl_oid"):
+            try:
+                o = await self._order(p["sl_oid"])
+                if o.get("status") == "COMPLETE":
+                    self._update(p["sl_row"], status="COMPLETE", filled_qty=int(o.get("filled_quantity") or 0),
+                                 avg_price=float(o.get("average_price") or 0))
+                    p["state"] = "DONE"
+                    await self._say(f"#{sid} {p['tradingsymbol']} stopped out at the exchange "
+                                    f"@ ₹{o.get('average_price')}")
+                    return
+                if o.get("status") not in TERMINAL:
+                    await self._k(lambda: self.client().cancel_order("regular", p["sl_oid"]), "cancel sl")
+                    self._update(p["sl_row"], status="CANCELLED")
+            except Exception as exc:
+                logger.warning("[Live] stop check/cancel #%s: %s", sid, exc)
+        # 2) sell at the bid, re-priced until filled
+        p["state"] = "EXITING"
+        asyncio.create_task(self._sell_out(sid, why, bid))
+
+    async def _sell_out(self, sid: int, why: str, bid: Optional[float]) -> None:
+        p = self._pos[sid]
+        tick = p.get("tick") or 0.05
+        buffers = [cfg.LIVE_EXIT_BUFFER_PCT, cfg.LIVE_EXIT_BUFFER_PCT * 2, 3.0, 6.0, 10.0]
+        row = oid = None
+        for n, buf in enumerate(buffers):
+            try:
+                q = await self._k(lambda: self.feed.kite.quote([f"{p['exchange']}:{p['tradingsymbol']}"]), "quote")
+                d = (q or {}).get(f"{p['exchange']}:{p['tradingsymbol']}") or {}
+                best = ((d.get("depth") or {}).get("buy") or [{}])[0].get("price") or d.get("last_price") or bid
+            except Exception:
+                best = bid
+            if not best:
+                best = bid or p.get("buy_avg")
+            price = round_tick(float(best) * (1 - buf / 100), tick, up=False)
+            try:
+                if oid is None:
+                    row = self._record(signal_id=sid, leg="EXIT", side="SELL", exchange=p["exchange"],
+                                       tradingsymbol=p["tradingsymbol"], qty=p["qty"], order_type="LIMIT",
+                                       price=price, status="PLACING", message=why[:200])
+                    oid = str(await self._k(lambda: self.client().place_order(
+                        variety="regular", exchange=p["exchange"], tradingsymbol=p["tradingsymbol"],
+                        transaction_type="SELL", quantity=p["qty"], product=cfg.LIVE_PRODUCT,
+                        order_type="LIMIT", price=price, validity="DAY", tag=cfg.LIVE_ORDER_TAG), "sell"))
+                    self._update(row, order_id=oid, status="OPEN")
+                    await self._say(f"#{sid} SELL {p['qty']} {p['tradingsymbol']} limit ₹{price} ({why})")
+                else:
+                    await self._k(lambda: self.client().modify_order(
+                        "regular", oid, quantity=p["qty"], order_type="LIMIT", price=price), "modify sell")
+                    self._update(row, price=price)
+            except Exception as exc:
+                logger.warning("[Live] sell #%s attempt %d: %s", sid, n + 1, exc)
+                if oid is None:
+                    self._update(row, status="ERROR", message=str(exc)[:300])
+            await asyncio.sleep(10)
+            if oid:
+                try:
+                    o = await self._order(oid)
+                    if o.get("status") == "COMPLETE":
+                        avg = float(o.get("average_price") or 0)
+                        self._update(row, status="COMPLETE", filled_qty=p["qty"], avg_price=avg)
+                        p["state"] = "DONE"
+                        pnl = (avg - float(p.get("buy_avg") or avg)) * p["qty"]
+                        await self._say(f"#{sid} SOLD {p['qty']} {p['tradingsymbol']} @ ₹{avg} | "
+                                        f"P&L ₹{pnl:+,.0f} | today ₹{self.day_pnl():+,.0f}")
+                        return
+                except Exception as exc:
+                    logger.warning("[Live] sell status #%s: %s", sid, exc)
+        await self._say(f"#{sid} EXIT NOT FILLED for {p['tradingsymbol']} after {len(buffers)} tries - "
+                        f"close it in Kite now")
+
+    # ---------------------------------------------------------------- each cycle
+    async def reconcile(self) -> None:
+        """Every manage cycle: exchange stop fills, morning stop re-placement,
+        unfilled exits, daily loss alert."""
+        if not self.enabled():
+            return
+        async with self._lock:
+            self._load()
+            today = now_naive().date()
+            for sid, p in list(self._pos.items()):
+                if p.get("state") != "OPEN":
+                    continue
+                if p.get("sl_oid"):
+                    try:
+                        o = await self._order(p["sl_oid"])
+                    except Exception as exc:
+                        logger.warning("[Live] stop status #%s: %s", sid, exc)
+                        continue
+                    st = o.get("status")
+                    if st == "COMPLETE":
+                        avg = float(o.get("average_price") or 0)
+                        self._update(p["sl_row"], status="COMPLETE", filled_qty=p["qty"], avg_price=avg)
+                        p["state"] = "DONE"
+                        await self._say(f"#{sid} {p['tradingsymbol']} stopped out at the exchange @ ₹{avg}")
+                        continue
+                    if st in ("CANCELLED", "REJECTED") or p.get("sl_date") != today:
+                        # DAY order expired overnight (carried trade) or rejected: place again
+                        if st not in TERMINAL:
+                            try:
+                                await self._k(lambda: self.client().cancel_order("regular", p["sl_oid"]), "cancel")
+                            except Exception:
+                                pass
+                        p["sl_oid"] = None
+                if not p.get("sl_oid") and dtime(9, 15) <= now_naive().time() <= dtime(15, 29):
+                    await self._place_sl(sid, p.get("sl_trigger") or p.get("opt_sl"))
+            marks = {sid: p.get("mark") for sid, p in self._pos.items()}
+            if self.loss_hit(marks) and self._loss_alerted != today:
+                self._loss_alerted = today
+                await self._say(f"daily loss limit ₹{cfg.LIVE_DAILY_LOSS_LIMIT:,.0f} reached "
+                                f"(today ₹{self.day_pnl(marks):+,.0f}) - no new live trades today")
+
+    # ---------------------------------------------------------------- test
+    async def test_order(self, symbol: str = "NIFTY 50") -> Dict:
+        """BUY LIMIT far below the market for an ATM CE, then cancel it."""
+        spot = await self.feed.get_live_quote(symbol, use_futures=False)
+        price_now = float(spot["ltp"])
+        expiries = await self.feed.get_expiries(symbol)
+        expiry = sorted(e["date"] for e in expiries if e.get("date"))[0]
+        strikes = await self.feed.get_strikes(symbol, {"date": expiry}, "CE")
+        strike = min(strikes, key=lambda k: abs(k - price_now))
+        row = self.feed._option_contract(symbol, expiry, int(round(strike)), "CE")
+        if not row:
+            raise RuntimeError(f"no CE contract for {symbol} {expiry} {strike}")
+        c = self.contract(int(row["instrument_token"]))
+        qty = c["lot_size"]
+        price = c["tick"]                                   # 0.05: can never fill
+        rid = self._record(signal_id=0, leg="TEST", side="BUY", exchange=c["exchange"],
+                           tradingsymbol=c["tradingsymbol"], qty=qty, order_type="LIMIT",
+                           price=price, status="PLACING")
+        oid = str(await self._k(lambda: self.client().place_order(
+            variety="regular", exchange=c["exchange"], tradingsymbol=c["tradingsymbol"],
+            transaction_type="BUY", quantity=qty, product=cfg.LIVE_PRODUCT, order_type="LIMIT",
+            price=price, validity="DAY", tag=cfg.LIVE_ORDER_TAG), "test buy"))
+        self._update(rid, order_id=oid, status="OPEN")
+        await asyncio.sleep(3)
+        st = (await self._order(oid)).get("status")
+        await self._k(lambda: self.client().cancel_order("regular", oid), "test cancel")
+        await asyncio.sleep(2)
+        final = await self._order(oid)
+        self._update(rid, status=final.get("status"), message=final.get("status_message"))
+        out = {"order_id": oid, "contract": c["tradingsymbol"], "status_after_place": st,
+               "final": final.get("status"), "message": final.get("status_message")}
+        await self._say(f"test order {out}")
+        return out
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, stream=sys.stdout,
+                        format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    if "--test-order" in sys.argv:
+        sym = sys.argv[sys.argv.index("--test-order") + 1] if len(sys.argv) > sys.argv.index("--test-order") + 1 else "NIFTY 50"
+
+        async def _main():
+            from database import init_db
+            from feed_kite import KiteFeed
+            init_db()
+            feed = KiteFeed()
+            if not await feed.connect():
+                raise SystemExit("Kite not connected")
+            print("TEST", await LiveTrader(feed).test_order(sym))
+        asyncio.run(_main())

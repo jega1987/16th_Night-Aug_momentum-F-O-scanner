@@ -395,6 +395,23 @@ class StrategyConfig:
     # Dashboard "Ready to break out": stocks in a qualifying 1-hour squeeze that
     # has not broken yet, with the score they would get if they broke now.
     READY_LIST: bool = _bool("READY_LIST", True)
+    # --- Live trading (25 Dec 2026, user: real orders, options, 1 lot) -----
+    # LIVE_TRADING=true sends real Zerodha orders for the paper signals of the
+    # tracks in LIVE_TRACKS. Orders go through KITE_ORDER_PROXY (the user's
+    # DigitalOcean static IP, registered in the Kite developer console) because
+    # SEBI/NSE accept API orders only from a registered static IP.
+    LIVE_TRADING: bool = _bool("LIVE_TRADING", False)
+    LIVE_TRACKS: str = os.getenv("LIVE_TRACKS", "1h")              # comma list: 1h,15m
+    KITE_ORDER_PROXY: str = os.getenv("KITE_ORDER_PROXY", "").strip()   # http://user:pass@IP:3128
+    LIVE_LOTS: int = _int("LIVE_LOTS", 1)
+    LIVE_DAILY_LOSS_LIMIT: float = _float("LIVE_DAILY_LOSS_LIMIT", 5000.0)
+    LIVE_MAX_OPEN: int = _int("LIVE_MAX_OPEN", 5)
+    LIVE_PRODUCT: str = os.getenv("LIVE_PRODUCT", "NRML")         # NRML (carry) | MIS
+    LIVE_ENTRY_BUFFER_PCT: float = _float("LIVE_ENTRY_BUFFER_PCT", 0.5)   # limit above the ask
+    LIVE_EXIT_BUFFER_PCT: float = _float("LIVE_EXIT_BUFFER_PCT", 0.5)     # limit below the bid
+    LIVE_SL_BUFFER_PCT: float = _float("LIVE_SL_BUFFER_PCT", 3.0)         # SL limit below trigger
+    LIVE_ENTRY_WAIT_SEC: int = _int("LIVE_ENTRY_WAIT_SEC", 45)            # then re-price / cancel
+    LIVE_ORDER_TAG: str = os.getenv("LIVE_ORDER_TAG", "sqzbot")
     # Dashboard history starts here (YYYY-MM-DD, user 18 Dec 2026: "delete the
     # history before 16 Dec, only for the dashboard"). Display only - nothing is
     # deleted from the database. Empty = show everything.
