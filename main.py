@@ -205,6 +205,15 @@ async def job_premarket_backfill():
             await scanner.run_onehour_cycle(ready_only=True)
         except Exception:
             logger.exception("[1H] Pre-market ready list failed")
+    # Live trading: prove the order route (proxy -> registered static IP ->
+    # Kite) before the open; on failure live orders stay off for the day.
+    if cfg.LIVE_TRADING:
+        try:
+            lt = engine.live()
+            if lt:
+                await lt.route_check()
+        except Exception:
+            logger.exception("[Live] route check failed")
 
 
 async def job_sample_iv():

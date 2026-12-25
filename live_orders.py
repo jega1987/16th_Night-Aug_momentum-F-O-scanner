@@ -62,6 +62,7 @@ class LiveTrader:
         self._loaded = False
         self._lock = asyncio.Lock()
         self._loss_alerted: Optional[date] = None
+        self.route_bad: Optional[date] = None      # route check failed today
 
     # ---------------------------------------------------------------- setup
     @staticmethod
@@ -203,6 +204,8 @@ class LiveTrader:
             why = f"no tradable option ({sig.get('option_block_reason') or 'no premium'})"
         elif livestate.kill_switch_on():
             why = "kill switch on"
+        elif self.route_bad == now.date():
+            why = "order route failed this morning's check (proxy / static IP)"
         elif not (dtime(9, 15) <= now.time() <= dtime(15, 20)):
             why = "outside market hours"
         elif sum(1 for p in self._pos.values() if p.get("state") in ("PENDING", "OPEN")) >= cfg.LIVE_MAX_OPEN:
@@ -499,8 +502,39 @@ class LiveTrader:
                 await self._say(f"daily loss limit ₹{cfg.LIVE_DAILY_LOSS_LIMIT:,.0f} reached "
                                 f"(today ₹{self.day_pnl(marks):+,.0f}) - no new live trades today")
 
+    # ---------------------------------------------------------------- route check
+    async def route_check(self, symbol: str = "NIFTY 50") -> bool:
+        """
+        08:45 before the open: send one order that cannot trade (BUY 1 lot of
+        the nearest NIFTY CE at Rs 0.05) through the proxy. Before 09:15 Kite
+        refuses it as 'market closed' - that refusal comes AFTER the static-IP
+        check, so it proves the route. An order id (market open) is cancelled.
+        Proxy, connection or IP/permission errors block live orders today.
+        """
+        try:
+            out = await self.test_order(symbol, quiet=True)
+            await self._say(f"route check OK - order {out['order_id']} placed and cancelled; "
+                            f"live trading ON today (loss limit ₹{cfg.LIVE_DAILY_LOSS_LIMIT:,.0f})")
+            return True
+        except Exception as exc:
+            text = str(exc)
+            low = text.lower()
+            bad = (not cfg.KITE_ORDER_PROXY
+                   or any(k in low for k in ("proxy", "407", "connection", "timed out", "timeout",
+                                             " ip", "ip ", "whitelist", "permission", "not allowed",
+                                             "token", "ssl")))
+            if not bad and any(k in low for k in ("market", "closed", "amo", "gtt", "session")):
+                await self._say(f"route check OK - Kite answered through the static IP "
+                                f"('{text[:120]}'); live trading ON today "
+                                f"(loss limit ₹{cfg.LIVE_DAILY_LOSS_LIMIT:,.0f})")
+                return True
+            self.route_bad = now_naive().date()
+            await self._say(f"route check FAILED - {text[:200]} - NO live orders today. "
+                            f"Check the droplet proxy, the Kite IP whitelist and KITE_ORDER_PROXY.")
+            return False
+
     # ---------------------------------------------------------------- test
-    async def test_order(self, symbol: str = "NIFTY 50") -> Dict:
+    async def test_order(self, symbol: str = "NIFTY 50", quiet: bool = False) -> Dict:
         """BUY LIMIT far below the market for an ATM CE, then cancel it."""
         spot = await self.feed.get_live_quote(symbol, use_futures=False)
         price_now = float(spot["ltp"])
@@ -517,10 +551,14 @@ class LiveTrader:
         rid = self._record(signal_id=0, leg="TEST", side="BUY", exchange=c["exchange"],
                            tradingsymbol=c["tradingsymbol"], qty=qty, order_type="LIMIT",
                            price=price, status="PLACING")
-        oid = str(await self._k(lambda: self.client().place_order(
-            variety="regular", exchange=c["exchange"], tradingsymbol=c["tradingsymbol"],
-            transaction_type="BUY", quantity=qty, product=cfg.LIVE_PRODUCT, order_type="LIMIT",
-            price=price, validity="DAY", tag=cfg.LIVE_ORDER_TAG), "test buy"))
+        try:
+            oid = str(await self._k(lambda: self.client().place_order(
+                variety="regular", exchange=c["exchange"], tradingsymbol=c["tradingsymbol"],
+                transaction_type="BUY", quantity=qty, product=cfg.LIVE_PRODUCT, order_type="LIMIT",
+                price=price, validity="DAY", tag=cfg.LIVE_ORDER_TAG), "test buy"))
+        except Exception as exc:
+            self._update(rid, status="ERROR", message=f"{type(exc).__name__}: {exc}"[:300])
+            raise RuntimeError(f"{type(exc).__name__}: {exc}") from exc
         self._update(rid, order_id=oid, status="OPEN")
         await asyncio.sleep(3)
         st = (await self._order(oid)).get("status")
@@ -530,7 +568,8 @@ class LiveTrader:
         self._update(rid, status=final.get("status"), message=final.get("status_message"))
         out = {"order_id": oid, "contract": c["tradingsymbol"], "status_after_place": st,
                "final": final.get("status"), "message": final.get("status_message")}
-        await self._say(f"test order {out}")
+        if not quiet:
+            await self._say(f"test order {out}")
         return out
 
 
