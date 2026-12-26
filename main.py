@@ -132,6 +132,19 @@ async def job_snapshots():
         logger.warning("[Snapshot] %s", exc)
 
 
+async def job_open_bar_refresh():
+    """09:21 / 09:36: exchange 09:15 bar replaces the streamed one (see
+    CandleStore.refresh_open_bar)."""
+    if not cfg.OPEN_BAR_REFRESH or not state.feed_connected or not MarketClock.is_market_open():
+        return
+    try:
+        out = await store.refresh_open_bar(scanner.symbols(), cfg.TIMEFRAME)
+        if out.get("changed"):
+            logger.info("[Store] 09:15 bars corrected: %s", out["changed"])
+    except Exception:
+        logger.exception("[Store] 09:15 bar refresh failed")
+
+
 async def job_kill_watch():
     """Kill switch pressed on the dashboard: close everything within ~10 s."""
     if not state.feed_connected or not MarketClock.is_market_open():
@@ -419,6 +432,10 @@ def register_jobs():
                       id="scan", replace_existing=True, max_instances=1, misfire_grace_time=60)
     scheduler.add_job(job_manage_positions, "interval", minutes=1,
                       id="manage", replace_existing=True, max_instances=1, misfire_grace_time=30)
+    scheduler.add_job(job_open_bar_refresh, CronTrigger(day_of_week="mon-fri", hour=9,
+                                                        minute=cfg.OPEN_BAR_REFRESH_MINUTES, second=5,
+                                                        timezone=IST),
+                      id="open_bar_refresh", replace_existing=True, max_instances=1, misfire_grace_time=120)
     scheduler.add_job(job_kill_watch, "interval", seconds=10,
                       id="kill_watch", replace_existing=True, max_instances=1, misfire_grace_time=10)
     scheduler.add_job(job_snapshots, "interval", minutes=1,

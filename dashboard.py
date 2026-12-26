@@ -384,7 +384,24 @@ def _ready_list():
         data["at_label"] = datetime.fromisoformat(data["at"]).strftime("%d-%m %H:%M")
     except Exception:
         data["at_label"] = str(data.get("at", ""))[:16]
+    # 26 Dec 2026 (user): a watchlist ranked by distance to the break level
+    # (<0.25%: 90% broke, 86% on that side; >1%: 62% / 59%, 4-24 Dec), top
+    # READY_TOP shown, the rest behind "show all".
+    rows = list(data.get("rows") or [])
+    rows.sort(key=lambda r: (r.get("dist_pct") if r.get("dist_pct") is not None else 99,
+                             -(r.get("score") or 0)))
+    for r in rows:
+        d = r.get("dist_pct")
+        r["near"] = ("very close" if d is not None and d < 0.25 else
+                     "close" if d is not None and d < 0.5 else None)
+    data["rows"] = rows
+    data["top"] = rows[:READY_TOP]
+    data["more"] = rows[READY_TOP:]
+    data["near_count"] = sum(1 for r in rows if r["near"])
     return data
+
+
+READY_TOP = 15
 
 
 def _live_status() -> dict:

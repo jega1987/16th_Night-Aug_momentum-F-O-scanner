@@ -395,6 +395,10 @@ class StrategyConfig:
     # Dashboard "Ready to break out": stocks in a qualifying 1-hour squeeze that
     # has not broken yet, with the score they would get if they broke now.
     READY_LIST: bool = _bool("READY_LIST", True)
+    # 26 Dec 2026 (user): replace the store's 09:15 bar with the exchange's
+    # REST bar after the open (minutes past 09:00, IST).
+    OPEN_BAR_REFRESH: bool = _bool("OPEN_BAR_REFRESH", True)
+    OPEN_BAR_REFRESH_MINUTES: str = os.getenv("OPEN_BAR_REFRESH_MINUTES", "21,36")
     # --- Live trading (25 Dec 2026, user: real orders, options, 1 lot) -----
     # Live / Shadow is chosen on the dashboard (Redis trading:mode, default
     # shadow = paper only). LIVE_TRADING is the master switch: false hides the

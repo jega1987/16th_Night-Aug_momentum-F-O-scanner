@@ -85,6 +85,10 @@ class CandleStore:
         self._short = set()
         self._deep_done = set()
         self._partial: Dict = {}          # (symbol, tf) -> stream bars seen only part-way
+        # (symbol, tf) -> bar times replaced by the exchange's REST bar after the
+        # open (26 Dec 2026, refresh_open_bar): the store's copy wins over the
+        # stream's for these, exactly like a partial bar.
+        self._rest_wins: Dict = {}
         # Scan speed (3 Nov 2026): while a scan runs, newly completed stream
         # bars are queued and written in ONE database session at the end
         # (was: one session with several round trips per stock per scan).
@@ -194,6 +198,7 @@ class CandleStore:
         if builder is None:
             return None
         partial = builder.partial_times() if hasattr(builder, "partial_times") else set()
+        partial = set(partial) | self._rest_wins.get((symbol, timeframe), set())
         self._partial[(symbol, timeframe)] = partial
         completed = builder.frame(include_forming=False)
         if partial and not completed.empty:
@@ -215,6 +220,84 @@ class CandleStore:
         if partial and not frame.empty:
             frame = frame[~frame["timestamp"].isin(partial)].reset_index(drop=True)
         return frame if not frame.empty else None
+
+    async def refresh_open_bar(self, symbols: List[str], timeframe: str = None) -> Dict:
+        """
+        Opening-bar fix (user 26 Dec 2026). The stream misses part of the 09:15
+        opening burst even when it joined on time, so the store's 09:15 bar
+        could differ from the exchange's (TRENT 22 Dec low 3234.2 vs 3226.0 ->
+        ADX 20.2 instead of 16.9 the next morning; SHREECEM 17 Dec high ->
+        false sweep). Run after the open: fetch today's closed bars from REST
+        and overwrite the store's 09:15 bar; from then on that bar is served
+        from the store, never the stream. Any failure keeps today's behaviour.
+        """
+        from datetime import datetime as _dt, time as _time
+        timeframe = timeframe or cfg.TIMEFRAME
+        today = now_naive().date()
+        open_ts = pd.Timestamp(_dt.combine(today, _time(*SESSION_OPEN)))
+        out = {"checked": 0, "fixed": 0, "same": 0, "failed": 0, "changed": []}
+        for sym in symbols:
+            key = (sym, timeframe)
+            try:
+                fresh = await self.feed.get_historical(sym, timeframe, 10,
+                                                       use_futures=cfg.signal_use_futures,
+                                                       from_date=today)
+                self.api_calls_made += 1
+                fresh = closed_only(fresh, timeframe)
+                if fresh is None or len(fresh) == 0:
+                    out["failed"] += 1
+                    continue
+                f = fresh.copy()
+                f["timestamp"] = pd.to_datetime(f["timestamp"])
+                try:
+                    f["timestamp"] = f["timestamp"].dt.tz_localize(None)
+                except TypeError:
+                    pass
+                row = f[f["timestamp"] == open_ts]
+                if row.empty:
+                    out["failed"] += 1
+                    continue
+                out["checked"] += 1
+                new = row.iloc[0]
+                old = None
+                mem = self._mem.get(key)
+                if mem is not None and len(mem):
+                    hit = mem[pd.to_datetime(mem["timestamp"]) == open_ts]
+                    if len(hit):
+                        old = hit.iloc[0]
+                stream = getattr(self.feed, "stream", None)
+                b = getattr(stream, "builders", {}).get(sym) if stream else None
+                if b is not None:
+                    try:
+                        sf = b.frame(include_forming=False)
+                        sh = sf[pd.to_datetime(sf["timestamp"]) == open_ts]
+                        if len(sh):
+                            old = sh.iloc[0]
+                    except Exception:
+                        pass
+                diff = None
+                if old is not None:
+                    diff = {k: (round(float(old[k]), 2), round(float(new[k]), 2))
+                            for k in ("open", "high", "low", "close")
+                            if abs(float(old[k]) - float(new[k])) > 1e-6}
+                self.write(sym, timeframe, row)
+                self._rest_wins.setdefault(key, set()).add(open_ts)
+                if mem is not None:
+                    rest = mem[pd.to_datetime(mem["timestamp"]) != open_ts]
+                    self._mem[key] = (pd.concat([rest, row], ignore_index=True)
+                                        .sort_values("timestamp").reset_index(drop=True))
+                if diff:
+                    out["fixed"] += 1
+                    if len(out["changed"]) < 15:
+                        out["changed"].append({"symbol": sym, **{k: f"{a}->{b}" for k, (a, b) in diff.items()}})
+                else:
+                    out["same"] += 1
+            except Exception as exc:
+                out["failed"] += 1
+                logger.debug("[Store] open-bar refresh %s failed: %s", sym, exc)
+        logger.info("[Store] 09:15 bar refresh: %d checked, %d corrected, %d same, %d failed",
+                    out["checked"], out["fixed"], out["same"], out["failed"])
+        return out
 
     def defer_writes(self, on: bool) -> None:
         self._defer = bool(on)
