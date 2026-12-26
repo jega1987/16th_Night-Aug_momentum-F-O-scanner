@@ -295,8 +295,10 @@ class IndexScanner:
 
     def _publish_ready(self, ready: List[Dict], scanned: int, premarket: bool = False) -> None:
         """Ready-to-break-out list -> Redis for the dashboard (17 Dec 2026)."""
-        ready = sorted(ready, key=lambda r: (not r.get("score_ok"), -(r.get("score") or 0),
-                                             r.get("dist_pct") if r.get("dist_pct") is not None else 99))
+        # Closest to the break level first, score second (26 Dec 2026: distance
+        # predicts the break and its side; the pre-score adds little).
+        ready = sorted(ready, key=lambda r: (r.get("dist_pct") if r.get("dist_pct") is not None else 99,
+                                             -(r.get("score") or 0)))
         payload = {"at": now_naive().isoformat(timespec="seconds"), "scanned": scanned,
                    "count": len(ready), "score_ok": sum(1 for r in ready if r.get("score_ok")),
                    "min_score": cfg.EQ_MIN_COMPOSITE, "premarket": premarket, "rows": ready}
