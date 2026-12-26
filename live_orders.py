@@ -234,14 +234,14 @@ class LiveTrader:
         ask = float(sig.get("opt_ask_now") or sig["opt_entry"])
         price = round_tick(ask * (1 + cfg.LIVE_ENTRY_BUFFER_PCT / 100), c["tick"], up=True)
         # Funds (not an order endpoint - any IP).
-        try:
-            m = await self._k(lambda: self.feed.kite.margins("equity"), "margins")
-            avail = float(((m or {}).get("available") or {}).get("live_balance") or 0)
-            if avail and avail < price * qty * 1.02:
-                await self._say(f"{sym} NOT traded - funds ₹{avail:,.0f} < ₹{price * qty:,.0f}")
-                return
-        except Exception as exc:
-            logger.warning("[Live] funds check skipped: %s", exc)
+        avail = await self.funds()
+        if avail is None:
+            await self._say(f"{sym}: could not read your Zerodha funds - placing the order anyway "
+                            f"(Zerodha rejects it if funds are short)")
+        elif avail < price * qty * 1.02:
+            await self._say(f"{sym} {sig.get('option_hint')} NOT traded - funds ₹{avail:,.0f} < "
+                            f"₹{price * qty * 1.02:,.0f} needed for {qty} @ ₹{price}")
+            return
         row = self._record(signal_id=sid, leg="ENTRY", side="BUY", exchange=c["exchange"],
                            tradingsymbol=c["tradingsymbol"], qty=qty, order_type="LIMIT",
                            price=price, status="PLACING")
@@ -262,6 +262,19 @@ class LiveTrader:
                           "sl_trigger": None}
         await self._say(f"{sym} BUY {qty} {c['tradingsymbol']} limit ₹{price} placed (order {oid})")
         asyncio.create_task(self._watch_entry(sid, sig))
+
+    async def funds(self) -> Optional[float]:
+        """Available equity funds at Zerodha (Kite 'available' / live balance)."""
+        try:
+            m = await self._k(lambda: self.feed.kite.margins("equity"), "margins")
+            av = (m or {}).get("available") or {}
+            v = av.get("live_balance")
+            if v is None:
+                v = av.get("cash")
+            return float(v) if v is not None else None
+        except Exception as exc:
+            logger.warning("[Live] funds read failed: %s", exc)
+            return None
 
     async def _order(self, oid: str) -> Dict:
         hist = await self._k(lambda: self.client().order_history(oid), "history")
@@ -632,6 +645,13 @@ class LiveTrader:
             await self._say(f"KILL SWITCH - closing {n} live position(s)")
         return n
 
+    async def _funds_line(self) -> str:
+        f = await self.funds()
+        if f is None:
+            return " | funds: could not read"
+        warn = " - LOW, top up before signals" if f < cfg.LIVE_MIN_FUNDS else ""
+        return f" | available funds ₹{f:,.0f}{warn}"
+
     # ---------------------------------------------------------------- route check
     async def route_check(self, symbol: str = "NIFTY 50") -> bool:
         """
@@ -645,7 +665,8 @@ class LiveTrader:
             out = await self.test_order(symbol, quiet=True)
             self.route_ok = now_naive().date()
             await self._say(f"route check OK - order {out['order_id']} placed and cancelled; "
-                            f"live trading ON today (loss limit ₹{cfg.LIVE_DAILY_LOSS_LIMIT:,.0f})")
+                            f"live trading ON today (loss limit ₹{cfg.LIVE_DAILY_LOSS_LIMIT:,.0f})"
+                            f"{await self._funds_line()}")
             return True
         except Exception as exc:
             text = str(exc)
@@ -658,7 +679,8 @@ class LiveTrader:
                 self.route_ok = now_naive().date()
                 await self._say(f"route check OK - Kite answered through the static IP "
                                 f"('{text[:120]}'); live trading ON today "
-                                f"(loss limit ₹{cfg.LIVE_DAILY_LOSS_LIMIT:,.0f})")
+                                f"(loss limit ₹{cfg.LIVE_DAILY_LOSS_LIMIT:,.0f})"
+                                f"{await self._funds_line()}")
                 return True
             self.route_bad = now_naive().date()
             await self._say(f"route check FAILED - {text[:200]} - NO live orders today. "

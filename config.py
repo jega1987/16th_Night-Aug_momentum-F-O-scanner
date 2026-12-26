@@ -414,6 +414,7 @@ class StrategyConfig:
     LIVE_SL_BUFFER_PCT: float = _float("LIVE_SL_BUFFER_PCT", 3.0)         # SL limit below trigger
     LIVE_ENTRY_WAIT_SEC: int = _int("LIVE_ENTRY_WAIT_SEC", 45)            # then re-price / cancel
     LIVE_ORDER_TAG: str = os.getenv("LIVE_ORDER_TAG", "sqzbot")
+    LIVE_MIN_FUNDS: float = _float("LIVE_MIN_FUNDS", 25000.0)   # morning "LOW" warning below this
     # Dashboard history starts here (YYYY-MM-DD, user 18 Dec 2026: "delete the
     # history before 16 Dec, only for the dashboard"). Display only - nothing is
     # deleted from the database. Empty = show everything.
