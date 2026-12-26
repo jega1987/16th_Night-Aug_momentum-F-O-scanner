@@ -458,9 +458,36 @@ async def api_live(_=Depends(require_token)):
             "events": livestate.recent_events(50)}
 
 
+@app.post("/api/mode")
+async def api_mode(mode: str = Query(...), request: Request = None, _=Depends(require_token)):
+    """
+    Live / Shadow toggle (user 26 Dec 2026). Live = real Zerodha orders for new
+    One Hour signals; Shadow = paper only. Switching to Live needs the
+    X-Filter-Pin header (FILTER_ADMIN_PIN); switching to Shadow never does.
+    Live positions already open keep being managed until they exit.
+    """
+    import hmac
+    import livestate
+    mode = (mode or "").lower()
+    if mode not in ("live", "shadow"):
+        raise HTTPException(status_code=400, detail="mode must be live or shadow")
+    if mode == "live":
+        if not cfg.LIVE_TRADING:
+            raise HTTPException(status_code=403, detail="Live trading is switched off on the server (LIVE_TRADING=false)")
+        if not cfg.FILTER_ADMIN_PIN:
+            raise HTTPException(status_code=403, detail="Set FILTER_ADMIN_PIN on the web service to allow Live")
+        pin = (request.headers.get("x-filter-pin") if request else "") or ""
+        if not hmac.compare_digest(pin, cfg.FILTER_ADMIN_PIN):
+            raise HTTPException(status_code=401, detail="Wrong PIN")
+    if not livestate.set_trading_mode(mode, who="dashboard"):
+        raise HTTPException(status_code=503, detail="Redis unavailable - mode not changed")
+    return {"ok": True, "mode": mode}
+
+
 @app.post("/api/kill")
 async def api_kill(on: bool = Query(...), request: Request = None, _=Depends(require_token)):
-    """Kill switch: on=true stops new signals (and, later, new orders) at once."""
+    """Kill switch: on=true stops new signals and closes every open trade
+    (paper and live) within ~10 s; on=false resumes new signals."""
     import livestate
     ok = livestate.set_kill_switch(on, who="dashboard")
     if not ok:

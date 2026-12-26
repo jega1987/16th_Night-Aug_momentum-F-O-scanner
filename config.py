@@ -396,11 +396,13 @@ class StrategyConfig:
     # has not broken yet, with the score they would get if they broke now.
     READY_LIST: bool = _bool("READY_LIST", True)
     # --- Live trading (25 Dec 2026, user: real orders, options, 1 lot) -----
-    # LIVE_TRADING=true sends real Zerodha orders for the paper signals of the
-    # tracks in LIVE_TRACKS. Orders go through KITE_ORDER_PROXY (the user's
-    # DigitalOcean static IP, registered in the Kite developer console) because
-    # SEBI/NSE accept API orders only from a registered static IP.
-    LIVE_TRADING: bool = _bool("LIVE_TRADING", False)
+    # Live / Shadow is chosen on the dashboard (Redis trading:mode, default
+    # shadow = paper only). LIVE_TRADING is the master switch: false hides the
+    # Live option and sends no real order whatever the dashboard says.
+    # Live orders go through KITE_ORDER_PROXY (the user's DigitalOcean static
+    # IP, registered in the Kite developer console) because SEBI/NSE accept API
+    # orders only from a registered static IP.
+    LIVE_TRADING: bool = _bool("LIVE_TRADING", True)
     LIVE_TRACKS: str = os.getenv("LIVE_TRACKS", "1h")              # comma list: 1h,15m
     KITE_ORDER_PROXY: str = os.getenv("KITE_ORDER_PROXY", "").strip()   # http://user:pass@IP:3128
     LIVE_LOTS: int = _int("LIVE_LOTS", 1)
@@ -412,6 +414,9 @@ class StrategyConfig:
     LIVE_SL_BUFFER_PCT: float = _float("LIVE_SL_BUFFER_PCT", 3.0)         # SL limit below trigger
     LIVE_ENTRY_WAIT_SEC: int = _int("LIVE_ENTRY_WAIT_SEC", 45)            # then re-price / cancel
     LIVE_ORDER_TAG: str = os.getenv("LIVE_ORDER_TAG", "sqzbot")
+    LIVE_MAX_SPREAD_PCT: float = _float("LIVE_MAX_SPREAD_PCT", 5.0)     # pre-buy: (ask-bid)/ask
+    LIVE_EXIT_FLOOR_PCT: float = _float("LIVE_EXIT_FLOOR_PCT", 20.0)    # never sell below LTP - 20%
+    LIVE_MIN_FUNDS: float = _float("LIVE_MIN_FUNDS", 25000.0)   # morning "LOW" warning below this
     # Dashboard history starts here (YYYY-MM-DD, user 18 Dec 2026: "delete the
     # history before 16 Dec, only for the dashboard"). Display only - nothing is
     # deleted from the database. Empty = show everything.

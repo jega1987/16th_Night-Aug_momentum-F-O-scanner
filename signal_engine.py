@@ -35,7 +35,8 @@ class SignalEngine:
         self._live = None
 
     def live(self):
-        """Real-order mirror (live_orders.py); None unless LIVE_TRADING."""
+        """Real-order mirror (live_orders.py). Exists while the LIVE_TRADING
+        master switch is on; new live entries also need the dashboard on Live."""
         if not cfg.LIVE_TRADING:
             return None
         if self._live is None:
@@ -321,7 +322,7 @@ class SignalEngine:
         except Exception as exc:
             logger.warning("[Engine] Could not start tick tracking for %s: %s", payload["symbol"], exc)
         lt = self.live()
-        if lt:
+        if lt and lt.enabled():
             asyncio.create_task(lt.on_signal(dict(payload)))
         if self.notifier and self._alerts_for(payload):
             await self.notifier.send_signal(payload)
@@ -648,6 +649,7 @@ class SignalEngine:
         import time as _t
         self._state()
         self.feed = feed
+        await self.kill_close_all(feed)
         async with self._lock:
             self._load_positions()
         live = list(self._pos.values())
@@ -1122,11 +1124,62 @@ class SignalEngine:
         return gross - cost
 
     # ------------------------------------------------------------------ #
-    async def force_square_off(self, feed, reason: str = "Session close") -> List[Dict]:
-        """Close everything still open, used at 15:20 and on shutdown."""
+    async def kill_close_all(self, feed) -> int:
+        """
+        Kill switch (user 26 Dec 2026): close EVERY open trade, One Hour
+        included, at once - the paper trades at market and, through the
+        live mirror, the real positions. Checked every manage cycle.
+        """
+        try:
+            import livestate
+            if not livestate.kill_switch_on():
+                return 0
+        except Exception:
+            return 0
+        if getattr(self, "_kill_lock", None) is None:
+            self._kill_lock = asyncio.Lock()
+        if self._kill_lock.locked():
+            return 0
+        async with self._kill_lock:
+            return await self._kill_close(feed)
+
+    async def _kill_close(self, feed) -> int:
+        closed = await self.force_square_off(feed, reason="Kill switch", include_one_hour=True)
+        n_live = 0
+        lt = self.live()
+        if lt:
+            try:
+                n_live = await lt.close_all("Kill switch")
+            except Exception as exc:
+                logger.warning("[Engine] kill switch live close failed: %s", exc)
+        if closed:
+            async with self._lock:
+                for snap in closed:
+                    self._pos.pop(snap["id"], None)
+            for snap in closed:
+                try:
+                    import livestate
+                    livestate.drop_position(snap["id"])
+                except Exception:
+                    pass
+            if self.notifier:
+                try:
+                    await self.notifier.send(f"KILL SWITCH - closed {len(closed)} paper trade(s)"
+                                             f"{f', {n_live} live' if n_live else ''}: "
+                                             + ", ".join(f"{c['symbol']} {c.get('pnl') or 0:+.0f}" for c in closed))
+                except Exception:
+                    pass
+        return len(closed)
+
+    async def force_square_off(self, feed, reason: str = "Session close",
+                               include_one_hour: bool = False) -> List[Dict]:
+        """Close everything still open, used at 15:20 and on shutdown
+        (One Hour trades too only when include_one_hour - the kill switch)."""
         with session_scope() as db:
-            rows = (db.query(Signal).filter(Signal.status.in_(list(OPEN_STATUSES)),
-                                            not_one_hour()).all())
+            q = db.query(Signal).filter(Signal.status.in_(list(OPEN_STATUSES)))
+            if not include_one_hour:
+                q = q.filter(not_one_hour())
+            rows = q.all()
             live = [_as_dict(r) for r in rows]
         if not live:
             return []

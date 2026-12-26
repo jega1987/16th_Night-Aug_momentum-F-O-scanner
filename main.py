@@ -132,6 +132,16 @@ async def job_snapshots():
         logger.warning("[Snapshot] %s", exc)
 
 
+async def job_kill_watch():
+    """Kill switch pressed on the dashboard: close everything within ~10 s."""
+    if not state.feed_connected or not MarketClock.is_market_open():
+        return
+    try:
+        await engine.kill_close_all(feed)
+    except Exception:
+        logger.exception("[Kill] close-all failed")
+
+
 async def job_square_off():
     if not state.feed_connected or not MarketClock.is_market_day():
         return
@@ -205,6 +215,16 @@ async def job_premarket_backfill():
             await scanner.run_onehour_cycle(ready_only=True)
         except Exception:
             logger.exception("[1H] Pre-market ready list failed")
+    # Live trading: prove the order route (proxy -> registered static IP ->
+    # Kite) before the open; on failure live orders stay off for the day.
+    import livestate
+    if cfg.LIVE_TRADING and livestate.trading_mode() == "live":
+        try:
+            lt = engine.live()
+            if lt:
+                await lt.route_check()
+        except Exception:
+            logger.exception("[Live] route check failed")
 
 
 async def job_sample_iv():
@@ -399,6 +419,8 @@ def register_jobs():
                       id="scan", replace_existing=True, max_instances=1, misfire_grace_time=60)
     scheduler.add_job(job_manage_positions, "interval", minutes=1,
                       id="manage", replace_existing=True, max_instances=1, misfire_grace_time=30)
+    scheduler.add_job(job_kill_watch, "interval", seconds=10,
+                      id="kill_watch", replace_existing=True, max_instances=1, misfire_grace_time=10)
     scheduler.add_job(job_snapshots, "interval", minutes=1,
                       id="snapshots", replace_existing=True, max_instances=1, misfire_grace_time=30)
     scheduler.add_job(job_square_off, CronTrigger(day_of_week="mon-fri", hour=15, minute=20, timezone=IST),
