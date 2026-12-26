@@ -17,7 +17,8 @@ With LIVE_LOTS=1 a lot cannot be split, so the paper T1/T2 part-exits are not
 mirrored: the whole lot is held and protected by the moving stop until the
 paper trade's final exit.
 
-Guards: LIVE_TRADING switch, kill switch (dashboard), daily loss limit
+Guards: dashboard Live/Shadow toggle (+ LIVE_TRADING master switch), kill
+switch (closes every live position), daily loss limit
 (LIVE_DAILY_LOSS_LIMIT, realised + open), LIVE_MAX_OPEN, funds check, market
 hours. Orders go through KITE_ORDER_PROXY (the registered static IP).
 
@@ -63,11 +64,19 @@ class LiveTrader:
         self._lock = asyncio.Lock()
         self._loss_alerted: Optional[date] = None
         self.route_bad: Optional[date] = None      # route check failed today
+        self.route_ok: Optional[date] = None       # route check passed today
 
     # ---------------------------------------------------------------- setup
     @staticmethod
     def enabled() -> bool:
-        return bool(cfg.LIVE_TRADING)
+        """New live entries: master switch on AND dashboard set to Live."""
+        if not cfg.LIVE_TRADING:
+            return False
+        import livestate
+        return livestate.trading_mode() == "live"
+
+    def has_open(self) -> bool:
+        return any(p.get("state") in ("PENDING", "OPEN", "EXITING") for p in self._pos.values())
 
     @staticmethod
     def tracks():
@@ -188,6 +197,8 @@ class LiveTrader:
         if not self.enabled() or track_of(sig) not in self.tracks():
             return
         try:
+            if self.route_ok != now_naive().date() and self.route_bad != now_naive().date():
+                await self.route_check()        # switched to Live after 08:45
             async with self._lock:
                 self._load()
                 await self._enter(sig)
@@ -354,7 +365,7 @@ class LiveTrader:
     async def on_update(self, s: Dict) -> None:
         """Called by the paper engine after every step that changed a trade."""
         sid = s.get("id")
-        if not self.enabled() or sid not in self._pos:
+        if sid not in self._pos:            # managed even after a switch to Shadow
             return
         try:
             async with self._lock:
@@ -464,11 +475,12 @@ class LiveTrader:
     # ---------------------------------------------------------------- each cycle
     async def reconcile(self) -> None:
         """Every manage cycle: exchange stop fills, morning stop re-placement,
-        unfilled exits, daily loss alert."""
-        if not self.enabled():
-            return
+        unfilled exits, daily loss alert. Runs in Shadow too while a live
+        position is still open."""
         async with self._lock:
             self._load()
+            if not self.has_open():
+                return
             today = now_naive().date()
             for sid, p in list(self._pos.items()):
                 if p.get("state") != "OPEN":
@@ -502,6 +514,26 @@ class LiveTrader:
                 await self._say(f"daily loss limit ₹{cfg.LIVE_DAILY_LOSS_LIMIT:,.0f} reached "
                                 f"(today ₹{self.day_pnl(marks):+,.0f}) - no new live trades today")
 
+    async def close_all(self, why: str = "Kill switch") -> int:
+        """Kill switch: cancel pending buys and sell every live position now."""
+        n = 0
+        async with self._lock:
+            self._load()
+            for sid, p in list(self._pos.items()):
+                if p.get("state") == "PENDING":
+                    p["paper_closed"] = why          # if the buy fills, sell at once
+                    try:
+                        await self._k(lambda: self.client().cancel_order("regular", p["entry_oid"]), "cancel")
+                    except Exception:
+                        pass
+                    n += 1
+                elif p.get("state") == "OPEN":
+                    await self._exit(sid, why, bid=p.get("mark"))
+                    n += 1
+        if n:
+            await self._say(f"KILL SWITCH - closing {n} live position(s)")
+        return n
+
     # ---------------------------------------------------------------- route check
     async def route_check(self, symbol: str = "NIFTY 50") -> bool:
         """
@@ -513,6 +545,7 @@ class LiveTrader:
         """
         try:
             out = await self.test_order(symbol, quiet=True)
+            self.route_ok = now_naive().date()
             await self._say(f"route check OK - order {out['order_id']} placed and cancelled; "
                             f"live trading ON today (loss limit ₹{cfg.LIVE_DAILY_LOSS_LIMIT:,.0f})")
             return True
@@ -524,6 +557,7 @@ class LiveTrader:
                                              " ip", "ip ", "whitelist", "permission", "not allowed",
                                              "token", "ssl")))
             if not bad and any(k in low for k in ("market", "closed", "amo", "gtt", "session")):
+                self.route_ok = now_naive().date()
                 await self._say(f"route check OK - Kite answered through the static IP "
                                 f"('{text[:120]}'); live trading ON today "
                                 f"(loss limit ₹{cfg.LIVE_DAILY_LOSS_LIMIT:,.0f})")
@@ -562,9 +596,12 @@ class LiveTrader:
         self._update(rid, order_id=oid, status="OPEN")
         await asyncio.sleep(3)
         st = (await self._order(oid)).get("status")
-        await self._k(lambda: self.client().cancel_order("regular", oid), "test cancel")
-        await asyncio.sleep(2)
+        if st not in TERMINAL:
+            await self._k(lambda: self.client().cancel_order("regular", oid), "test cancel")
+            await asyncio.sleep(2)
         final = await self._order(oid)
+        if final.get("status") == "COMPLETE":          # cannot happen at Rs 0.05 - say so loudly
+            await self._say(f"TEST ORDER FILLED {c['tradingsymbol']} - sell it in Kite")
         self._update(rid, status=final.get("status"), message=final.get("status_message"))
         out = {"order_id": oid, "contract": c["tradingsymbol"], "status_after_place": st,
                "final": final.get("status"), "message": final.get("status_message")}

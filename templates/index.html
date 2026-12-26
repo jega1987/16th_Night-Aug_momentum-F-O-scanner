@@ -163,7 +163,9 @@
   {% if live and live.redis %}
     {% set w = live.worker %}{% set ls = live.last_scan %}
     <span class="pill {% if w %}live{% else %}off{% endif %}" title="Redis live state">{% if w %}worker live{% else %}worker off{% endif %}{% if ls %} · scan {{ ls.at[11:19] }} in {{ ls.secs }}s{% endif %}</span>
-    <button class="btn" id="kill" data-on="{{ 'false' if live.kill_switch else 'true' }}" style="{% if live.kill_switch %}color:var(--short);border-color:var(--short){% endif %}">{% if live.kill_switch %}KILL SWITCH ON - resume{% else %}Kill switch{% endif %}</button>
+    {% set lmode = live.mode or 'shadow' %}
+    <button class="btn" id="tmode" data-mode="{{ lmode }}" title="Live = real Zerodha orders for new signals. Shadow = paper only." style="{% if lmode == 'live' %}color:#fff;background:var(--short);border-color:var(--short);font-weight:700{% endif %}">{% if lmode == 'live' %}&#9679; LIVE TRADE &middot; switch to Shadow{% else %}SHADOW TRADE &middot; switch to Live{% endif %}</button>
+    <button class="btn" id="kill" data-on="{{ 'false' if live.kill_switch else 'true' }}" style="{% if live.kill_switch %}color:var(--short);border-color:var(--short){% endif %}">{% if live.kill_switch %}KILL SWITCH ON - resume{% else %}Kill switch (close all){% endif %}</button>
   {% endif %}
   <nav class="navrow">
   {% if not only_one_hour %}
@@ -516,11 +518,27 @@
   var k=document.getElementById('kill'); if(!k) return;
   k.addEventListener('click', function(){
     var on=k.getAttribute('data-on')==='true';
-    if(on && !confirm('Stop all new signals now?')) return;
+    if(on && !confirm('KILL SWITCH: close ALL open positions now (real Zerodha positions too) and stop new signals?')) return;
     var t=new URLSearchParams(location.search).get('token');
     fetch('/api/kill?on='+on+(t?'&token='+encodeURIComponent(t):''),{method:'POST'})
       .then(function(r){ if(!r.ok) throw new Error(r.status); location.reload(); })
       .catch(function(e){ alert('Kill switch not changed: '+e.message); });
+  });
+})();
+(function(){
+  var b=document.getElementById('tmode'); if(!b) return;
+  b.addEventListener('click', function(){
+    var toLive=b.getAttribute('data-mode')!=='live';
+    var h={};
+    if(toLive){
+      if(!confirm('Switch to LIVE TRADE?\n\nNew One Hour signals will place REAL Zerodha option orders (1 lot, exchange stop-loss, daily loss limit).')) return;
+      var pin=prompt('Admin PIN to switch to Live'); if(!pin) return;
+      h['X-Filter-Pin']=pin;
+    } else if(!confirm('Switch to SHADOW TRADE (paper only)?\n\nLive positions already open keep being managed until they exit.')) return;
+    var t=new URLSearchParams(location.search).get('token');
+    fetch('/api/mode?mode='+(toLive?'live':'shadow')+(t?'&token='+encodeURIComponent(t):''),{method:'POST',headers:h})
+      .then(function(r){ if(!r.ok) return r.json().then(function(j){ throw new Error(j.detail||r.status); }); location.reload(); })
+      .catch(function(e){ alert('Mode not changed: '+e.message); });
   });
 })();
 </script>

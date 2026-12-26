@@ -8,7 +8,8 @@ What lives here (all small, all fast):
   pos:<id> / positions    live state of each open trade (prices, stop, P&L)
   events (stream)         signals, exits, early alerts - last 2,000
   live (pub/sub)          the same events pushed to any listener
-  trading:kill            kill switch: when set, no new signals/orders
+  trading:kill            kill switch: when set, no new signals; every open trade is closed
+  trading:mode            "live" (real Zerodha orders) or "shadow" (paper only, default)
   early:<date>            early alerts already sent today (survives restarts)
   lock:<name>             one-shot locks (no duplicate signal / order)
 
@@ -131,6 +132,7 @@ def status() -> Dict:
         return {"redis": True, "worker": json.loads(hb) if hb else None,
                 "last_scan": json.loads(sc) if sc else None,
                 "kill_switch": bool(c.get("trading:kill")),
+                "mode": _mode_of(c.get("trading:mode")),
                 "open_positions": c.scard("positions")}
     return _safe(go, {"redis": False}) or {"redis": False}
 
@@ -176,6 +178,37 @@ def positions() -> List[Dict]:
             c.srem("positions", *stale)
         return [json.loads(v) for v in vals if v]
     return _safe(go, []) or []
+
+
+# ------------------------------------------------------------ trade mode -- #
+def _mode_of(raw) -> str:
+    try:
+        if isinstance(raw, bytes):
+            raw = raw.decode()
+        return "live" if raw and json.loads(raw).get("mode") == "live" else "shadow"
+    except Exception:
+        return "shadow"
+
+
+def trading_mode() -> str:
+    """'live' or 'shadow'. Anything unclear (no Redis, no key) is shadow."""
+    return _safe(lambda c: _mode_of(c.get("trading:mode")), "shadow") or "shadow"
+
+
+def trading_mode_info() -> Dict:
+    def go(c):
+        raw = c.get("trading:mode")
+        return json.loads(raw) if raw else {"mode": "shadow"}
+    return _safe(go, {"mode": "shadow"}) or {"mode": "shadow"}
+
+
+def set_trading_mode(mode: str, who: str = "dashboard") -> bool:
+    mode = "live" if mode == "live" else "shadow"
+    ok = bool(_safe(lambda c: c.set("trading:mode", _dump(
+        {"mode": mode, "by": who, "at": now_naive().isoformat()})) or True, False))
+    if ok:
+        publish("trading_mode", {"mode": mode, "by": who})
+    return ok
 
 
 # ----------------------------------------------------- kill switch, locks -- #
