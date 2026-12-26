@@ -276,8 +276,13 @@ class LiveTrader:
             await asyncio.sleep(max(5, cfg.LIVE_ENTRY_WAIT_SEC // 3))
             try:
                 o = await self._order(p["entry_oid"])
+                p["status_err"] = 0
             except Exception as exc:
                 logger.warning("[Live] entry status #%s: %s", sid, exc)
+                p["status_err"] = (p.get("status_err") or 0) + 1
+                if p["status_err"] == 8:          # ~2 minutes
+                    await self._say(f"{sig['symbol']} cannot read the BUY order {p['entry_oid']} from "
+                                    f"Zerodha for 2 min ({exc}) - check Kite")
                 continue
             st = o.get("status")
             if st == "COMPLETE":
@@ -337,12 +342,58 @@ class LiveTrader:
                 tag=cfg.LIVE_ORDER_TAG), "sl")
         except Exception as exc:
             self._update(row, status="ERROR", message=str(exc)[:300])
-            await self._say(f"#{sid} STOP-LOSS order FAILED for {p['tradingsymbol']}: {exc} - "
-                            f"position is unprotected at the exchange")
+            await self._sl_failed(sid, trig, f"not accepted: {exc}")
             return
         self._update(row, order_id=str(oid), status="OPEN")
         p.update(sl_row=row, sl_oid=str(oid), sl_trigger=trig, sl_date=now_naive().date())
-        await self._say(f"#{sid} stop-loss SELL {p['qty']} {p['tradingsymbol']} trigger ₹{trig} placed")
+        # Confirm it is really resting at Zerodha (accepted orders can still be
+        # rejected by the RMS / exchange a moment later).
+        await asyncio.sleep(2)
+        try:
+            o = await self._order(str(oid))
+        except Exception as exc:
+            await self._say(f"#{sid} stop-loss placed (order {oid}) but its status could not be read "
+                            f"({exc}) - check it in Kite")
+            return
+        st = o.get("status") or "?"
+        if st in ("REJECTED", "CANCELLED"):
+            self._update(row, status=st, message=o.get("status_message"))
+            p["sl_oid"] = None
+            await self._sl_failed(sid, trig, f"{st} by Zerodha: {o.get('status_message') or ''}")
+            return
+        p["sl_fail"] = 0
+        await self._say(f"#{sid} stop-loss CONFIRMED at Zerodha - SELL {p['qty']} {p['tradingsymbol']} "
+                        f"trigger ₹{trig} ({st}, order {oid})")
+
+    async def _bid(self, p: Dict) -> Optional[float]:
+        try:
+            key = f"{p['exchange']}:{p['tradingsymbol']}"
+            q = await self._k(lambda: self.feed.kite.quote([key]), "quote")
+            d = (q or {}).get(key) or {}
+            return ((d.get("depth") or {}).get("buy") or [{}])[0].get("price") or d.get("last_price")
+        except Exception:
+            return None
+
+    async def _sl_failed(self, sid: int, trig: float, why: str) -> None:
+        """
+        Stop-loss not resting at Zerodha. Price already at/below the stop ->
+        sell now. Otherwise try again up to 3 times, then alert UNPROTECTED.
+        """
+        p = self._pos[sid]
+        p["sl_fail"] = (p.get("sl_fail") or 0) + 1
+        bid = await self._bid(p)
+        if bid and float(bid) <= trig:
+            await self._say(f"#{sid} stop-loss {why} - price ₹{bid} is already at/below the stop "
+                            f"₹{trig}: SELLING NOW")
+            await self._exit(sid, "stop-loss could not rest - price below stop", bid=bid)
+            return
+        if p["sl_fail"] < 3:
+            await self._say(f"#{sid} stop-loss {why} - retrying ({p['sl_fail']}/3)")
+            await asyncio.sleep(3)
+            await self._place_sl(sid, trig)
+            return
+        await self._say(f"#{sid} {p['tradingsymbol']} is UNPROTECTED - stop-loss {why} (3 tries). "
+                        f"Place a stop in Kite yourself or press the kill switch.")
 
     async def _move_sl(self, sid: int, trigger: float) -> None:
         p = self._pos[sid]
@@ -360,6 +411,10 @@ class LiveTrader:
             logger.info("[Live] #%s stop moved to %.2f", sid, trig)
         except Exception as exc:
             logger.warning("[Live] stop move #%s failed: %s", sid, exc)
+            if p.get("sl_move_alert") != trig:
+                p["sl_move_alert"] = trig
+                await self._say(f"#{sid} could not move the stop-loss to ₹{trig} ({exc}) - "
+                                f"it stays at ₹{p.get('sl_trigger')}")
 
     # ---------------------------------------------------------------- updates
     async def on_update(self, s: Dict) -> None:
@@ -498,21 +553,64 @@ class LiveTrader:
                         p["state"] = "DONE"
                         await self._say(f"#{sid} {p['tradingsymbol']} stopped out at the exchange @ ₹{avg}")
                         continue
-                    if st in ("CANCELLED", "REJECTED") or p.get("sl_date") != today:
-                        # DAY order expired overnight (carried trade) or rejected: place again
-                        if st not in TERMINAL:
-                            try:
-                                await self._k(lambda: self.client().cancel_order("regular", p["sl_oid"]), "cancel")
-                            except Exception:
-                                pass
+                    if st in ("CANCELLED", "REJECTED"):
+                        self._update(p["sl_row"], status=st, message=o.get("status_message"))
                         p["sl_oid"] = None
+                        await self._sl_failed(sid, p.get("sl_trigger") or p.get("opt_sl") or 0,
+                                              f"{st} at Zerodha: {o.get('status_message') or ''}")
+                        continue
+                    if p.get("sl_date") != today:
+                        # DAY order from an earlier session: place a fresh one
+                        try:
+                            await self._k(lambda: self.client().cancel_order("regular", p["sl_oid"]), "cancel")
+                        except Exception:
+                            pass
+                        p["sl_oid"] = None
+                if (p.get("sl_fail") or 0) >= 3:
+                    import time as _t
+                    if _t.monotonic() < p.get("sl_retry_at", 0):
+                        continue                    # unprotected: retry every 5 min, not every cycle
+                    p["sl_retry_at"] = _t.monotonic() + 300
+                    p["sl_fail"] = 2                # one more try (then alert again)
                 if not p.get("sl_oid") and dtime(9, 15) <= now_naive().time() <= dtime(15, 29):
                     await self._place_sl(sid, p.get("sl_trigger") or p.get("opt_sl"))
+            await self._check_positions()
             marks = {sid: p.get("mark") for sid, p in self._pos.items()}
             if self.loss_hit(marks) and self._loss_alerted != today:
                 self._loss_alerted = today
                 await self._say(f"daily loss limit ₹{cfg.LIVE_DAILY_LOSS_LIMIT:,.0f} reached "
                                 f"(today ₹{self.day_pnl(marks):+,.0f}) - no new live trades today")
+
+    async def _check_positions(self) -> None:
+        """
+        Every ~5 min: does Zerodha hold what the bot thinks it holds? Compares
+        the net quantity of each live contract (positions API, any IP) and
+        alerts once per mismatch.
+        """
+        import time as _t
+        if _t.monotonic() - getattr(self, "_pos_checked", -1e9) < 300:
+            return
+        self._pos_checked = _t.monotonic()
+        want: Dict[str, int] = {}
+        for p in self._pos.values():
+            if p.get("state") in ("OPEN", "EXITING"):
+                want[p["tradingsymbol"]] = want.get(p["tradingsymbol"], 0) + int(p["qty"])
+        if not want:
+            return
+        try:
+            net = (await self._k(lambda: self.feed.kite.positions(), "positions") or {}).get("net") or []
+        except Exception as exc:
+            logger.warning("[Live] positions check failed: %s", exc)
+            return
+        have = {r.get("tradingsymbol"): int(r.get("quantity") or 0) for r in net}
+        seen = getattr(self, "_pos_alerts", set())
+        for sym, q in want.items():
+            got = have.get(sym, 0)
+            key = (sym, q, got)
+            if got != q and key not in seen:
+                seen.add(key)
+                await self._say(f"POSITION MISMATCH {sym}: bot expects {q}, Zerodha shows {got} - check Kite")
+        self._pos_alerts = seen
 
     async def close_all(self, why: str = "Kill switch") -> int:
         """Kill switch: cancel pending buys and sell every live position now."""
