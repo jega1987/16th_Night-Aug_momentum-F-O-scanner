@@ -436,6 +436,10 @@ class SymbolBacktest:
                                      symbol=self.symbol, sqz_df=sqz_df,
                                      vol_baseline=self._baseline(i), in_play=self._in_play(i))
         if not res.passed:
+            self._trace(i, "filters: " + str(res.reason), meta={k: res.meta.get(k) for k in (
+                "composite", "vol_ratio", "vol_basis", "adx_value", "rsi_value", "sweep", "structure",
+                "htf", "squeeze_bars", "squeeze_high", "squeeze_low", "direction", "coil_state")
+                if isinstance(getattr(res, "meta", None), dict) and k in res.meta})
             import re
             key = re.sub(r"[-+]?\d[\d.,]*", "#", (res.reason or "rejected")).split(" (")[0][:48]
             self.rejects[key] = self.rejects.get(key, 0) + 1
@@ -452,16 +456,19 @@ class SymbolBacktest:
         entry = float(self.d5["open"].iloc[i + 1])
         if abs(entry - bar_close) > cfg.MAX_ENTRY_SLIP_ATR * atr_val:
             self.rejects["entry slipped > ATR"] = self.rejects.get("entry slipped > ATR", 0) + 1
+            self._trace(i, "entry slipped > ATR")
             return None
         hi, lo = res.meta.get("squeeze_high"), res.meta.get("squeeze_low")
         if (res.direction == "LONG" and entry <= hi) or (res.direction == "SHORT" and entry >= lo):
             self.rejects["entry back inside range"] = self.rejects.get("entry back inside range", 0) + 1
+            self._trace(i, "entry back inside range")
             return None
 
         setup = {"squeeze_high": hi, "squeeze_low": lo, "atr_htf": atr_htf, "atr_pos": atr_pos}
         dist, basis = SignalEngine._stop_distance(setup, entry, atr_val, self.symbol)
         if dist <= 0 or dist / entry * 100 > cfg.max_sl_pct(self.symbol):
             self.rejects["stop wider than cap"] = self.rejects.get("stop wider than cap", 0) + 1
+            self._trace(i, "stop wider than cap")
             return None
 
         m = res.meta
@@ -815,13 +822,34 @@ class SymbolBacktest:
                 return "Supertrend against entry"
         return None
 
+    def _trace_on(self, i: int) -> bool:
+        w = os.getenv("BT_TRACE", "")
+        if not w or "|" not in w:
+            return False
+        a, b = w.split("|", 1)
+        ts = str(self.d5["timestamp"].iloc[i])[:16]
+        return a <= ts <= b
+
+    def _trace(self, i: int, what: str, **kw) -> None:
+        if self._trace_on(i):
+            print("TRC " + json.dumps({"sym": self.symbol, "bar": str(self.d5["timestamp"].iloc[i])[:16],
+                                       "what": what, **kw}, default=str), flush=True)
+
     def run(self) -> List[Dict]:
         cands = self._candidates()
+        if os.getenv("BT_TRACE"):
+            cs = set(int(x) for x in cands)
+            for k in range(len(self.d5)):
+                if self._trace_on(k):
+                    bar = self.d5.iloc[k]
+                    self._trace(k, "bar", candidate=k in cs, o=float(bar["open"]), h=float(bar["high"]),
+                                l=float(bar["low"]), c=float(bar["close"]), v=float(bar["volume"] or 0))
         busy_until = -1
         last_signal = -10 ** 9
         cooldown = 0 if self.no_time else self.cfg.COOLDOWN_BARS
         for i in cands:
             if i <= busy_until or i - last_signal < cooldown:
+                self._trace(i, "skipped: in a trade / cooldown")
                 continue
             t = self._evaluate(i)
             if not t:
@@ -829,7 +857,9 @@ class SymbolBacktest:
             why = self._gate(i, t)
             if why:
                 self.rejects[why] = self.rejects.get(why, 0) + 1
+                self._trace(i, "gate: " + why)
                 continue
+            self._trace(i, "TRADE", entry=t.get("entry"), composite=t.get("composite"))
             t = self._simulate(t)
             self.trades.append(t)
             last_signal = i
@@ -1330,6 +1360,11 @@ PRESETS = {
         ("1h-g5-bar2", dict(_LIVE1H, EXT_MAX_BAR_ATR=2.0)),
     ],
     # 3 Dec: replay the live period to compare with live paper trades (live_vs_bt.py).
+    # 26 Dec (user): why did the backtest skip TRENT 23 Dec 09:30? BT_TRACE.
+    "trent1h": [
+        ("1h-live", dict(_ONE_HOUR, COIL_MEMORY_BARS=7, FIRST_BREAK_FULL_MEMORY=True, RSI_EXHAUSTION_FILTER=False,
+                         BT_EXIT_SAMEDAY_NO_T1=True, BT_VIX_PCT_MIN=25.0, BT_SECTOR_GATE="against")),
+    ],
     "livecheck": [
         ("15m-live", {"SIGNAL_START_TIME": "09:15", "BT_VIX_PCT_MIN": 25.0, "BT_TSMOM_DAYS": 60,
                       "BT_EXIT_SAMEDAY_NO_T1": True}),
