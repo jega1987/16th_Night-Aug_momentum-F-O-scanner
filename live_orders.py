@@ -231,8 +231,30 @@ class LiveTrader:
             await self._say(f"{sym} NOT traded - option contract {sig['opt_token']} not found")
             return
         qty = c["lot_size"] * max(1, cfg.LIVE_LOTS)
-        ask = float(sig.get("opt_ask_now") or sig["opt_entry"])
-        price = round_tick(ask * (1 + cfg.LIVE_ENTRY_BUFFER_PCT / 100), c["tick"], up=True)
+        # Liquidity, read from the live order book right before the buy
+        # (user 26 Dec 2026). Live orders only - the paper trade is unchanged.
+        try:
+            bk = await self.book(c["exchange"], c["tradingsymbol"])
+        except Exception as exc:
+            await self._say(f"{sym} {sig.get('option_hint')} NOT traded - order book unreadable ({exc})")
+            return
+        skip = None
+        if bk["bid"] <= 0 or bk["ask"] <= 0:
+            skip = f"no {'bid' if bk['bid'] <= 0 else 'ask'} in the order book"
+        elif (bk["ask"] - bk["bid"]) / bk["ask"] * 100 > cfg.LIVE_MAX_SPREAD_PCT:
+            skip = (f"spread ₹{bk['bid']}/₹{bk['ask']} is "
+                    f"{(bk['ask'] - bk['bid']) / bk['ask'] * 100:.1f}% of the premium "
+                    f"(max {cfg.LIVE_MAX_SPREAD_PCT:g}%)")
+        elif bk["ask_qty"] < qty:
+            skip = f"only {bk['ask_qty']} on offer at ₹{bk['ask']}, need {qty} (1 lot)"
+        elif bk["oi"] <= 0:
+            skip = "open interest missing"
+        elif bk["oi"] < cfg.MIN_OPTION_OI:
+            skip = f"OI {bk['oi']:,.0f} below {cfg.MIN_OPTION_OI:,.0f}"
+        if skip:
+            await self._say(f"{sym} {c['tradingsymbol']} NOT traded - {skip} (paper trade continues)")
+            return
+        price = round_tick(bk["ask"] * (1 + cfg.LIVE_ENTRY_BUFFER_PCT / 100), c["tick"], up=True)
         # Funds (not an order endpoint - any IP).
         avail = await self.funds()
         if avail is None:
@@ -378,6 +400,19 @@ class LiveTrader:
         await self._say(f"#{sid} stop-loss CONFIRMED at Zerodha - SELL {p['qty']} {p['tradingsymbol']} "
                         f"trigger ₹{trig} ({st}, order {oid})")
 
+    async def book(self, exchange: str, tradingsymbol: str) -> Dict:
+        """Live order book top for one contract: bid/ask price and quantity, LTP, OI."""
+        key = f"{exchange}:{tradingsymbol}"
+        q = await self._k(lambda: self.feed.kite.quote([key]), "quote")
+        d = (q or {}).get(key) or {}
+        dep = d.get("depth") or {}
+        b = (dep.get("buy") or [{}])[0] or {}
+        a = (dep.get("sell") or [{}])[0] or {}
+        f = lambda v: float(v) if v not in (None, "") else 0.0
+        return {"bid": f(b.get("price")), "bid_qty": int(f(b.get("quantity"))),
+                "ask": f(a.get("price")), "ask_qty": int(f(a.get("quantity"))),
+                "ltp": f(d.get("last_price")), "oi": f(d.get("oi"))}
+
     async def _bid(self, p: Dict) -> Optional[float]:
         try:
             key = f"{p['exchange']}:{p['tradingsymbol']}"
@@ -456,7 +491,7 @@ class LiveTrader:
                 if p["state"] != "OPEN":
                     return
                 if closed:
-                    await self._exit(sid, f"paper {s.get('status')}: {s.get('notes') or ''}",
+                    await self._exit(sid, f"paper {s.get('status')}" + (f": {s['notes']}" if s.get('notes') else ""),
                                      bid=s.get("opt_bid_now") or s.get("opt_exit"))
                     return
                 stop = s.get("opt_trail_sl") or s.get("opt_sl")
@@ -489,23 +524,73 @@ class LiveTrader:
         p["state"] = "EXITING"
         asyncio.create_task(self._sell_out(sid, why, bid))
 
+    async def _held_qty(self, p: Dict) -> Optional[int]:
+        try:
+            net = (await self._k(lambda: self.feed.kite.positions(), "positions") or {}).get("net") or []
+            return sum(int(r.get("quantity") or 0) for r in net
+                       if r.get("tradingsymbol") == p["tradingsymbol"]
+                       and (r.get("product") or cfg.LIVE_PRODUCT) == cfg.LIVE_PRODUCT)
+        except Exception:
+            return None
+
     async def _sell_out(self, sid: int, why: str, bid: Optional[float]) -> None:
+        """
+        Sell the whole position with a limit order until it fills (user 26 Dec
+        2026): 0.5% under the best bid, stepping to 1/3/6/10% under it, then
+        re-priced at the live bid every 10 s - never below LIVE_EXIT_FLOOR_PCT
+        under the last price seen when the exit started. No bid -> alert at
+        once and wait for one. Stops if the position is already flat at
+        Zerodha (closed by hand) or the session ends.
+        """
         p = self._pos[sid]
         tick = p.get("tick") or 0.05
-        buffers = [cfg.LIVE_EXIT_BUFFER_PCT, cfg.LIVE_EXIT_BUFFER_PCT * 2, 3.0, 6.0, 10.0]
+        steps = [cfg.LIVE_EXIT_BUFFER_PCT, cfg.LIVE_EXIT_BUFFER_PCT * 2, 3.0, 6.0, 10.0]
         row = oid = None
-        for n, buf in enumerate(buffers):
+        ref = None                       # last price when the exit started -> floor
+        n = 0
+        no_bid_alerted = slow_alerted = floor_alerted = False
+        last_alert = 0.0
+        import time as _t
+        while True:
+            if now_naive().time() > dtime(15, 29, 30):
+                await self._say(f"#{sid} {p['tradingsymbol']} EXIT NOT FILLED by the close - "
+                                f"position still open, handle it in Kite")
+                return
             try:
-                q = await self._k(lambda: self.feed.kite.quote([f"{p['exchange']}:{p['tradingsymbol']}"]), "quote")
-                d = (q or {}).get(f"{p['exchange']}:{p['tradingsymbol']}") or {}
-                best = ((d.get("depth") or {}).get("buy") or [{}])[0].get("price") or d.get("last_price") or bid
-            except Exception:
-                best = bid
-            if not best:
-                best = bid or p.get("buy_avg")
-            price = round_tick(float(best) * (1 - buf / 100), tick, up=False)
+                bk = await self.book(p["exchange"], p["tradingsymbol"])
+            except Exception as exc:
+                bk = {"bid": 0.0, "ltp": 0.0}
+                logger.warning("[Live] exit book #%s: %s", sid, exc)
+            if ref is None:
+                ref = bk.get("ltp") or bk.get("bid") or bid or p.get("buy_avg")
+            floor = round_tick(float(ref) * (1 - cfg.LIVE_EXIT_FLOOR_PCT / 100), tick, up=True)
+            best = bk.get("bid") or 0
+            if best <= 0:
+                if not no_bid_alerted:
+                    no_bid_alerted = True
+                    await self._say(f"#{sid} {p['tradingsymbol']}: NO BUYER in the order book - "
+                                    f"exit waiting for a bid ({why}). Check Kite.")
+                await asyncio.sleep(10)
+                if oid and await self._sold(sid, row, oid):
+                    return
+                continue
+            buf = steps[min(n, len(steps) - 1)]
+            price = round_tick(best * (1 - buf / 100), tick, up=False)
+            if price < floor:
+                price = floor
+                if not floor_alerted:
+                    floor_alerted = True
+                    await self._say(f"#{sid} {p['tradingsymbol']}: bid ₹{best} is far below the last "
+                                    f"price ₹{ref} - holding the sell at the floor ₹{floor} "
+                                    f"({cfg.LIVE_EXIT_FLOOR_PCT:g}% under). Sell in Kite if you want out lower.")
             try:
                 if oid is None:
+                    held = await self._held_qty(p)
+                    if held is not None and held <= 0:
+                        p["state"] = "DONE"
+                        await self._say(f"#{sid} {p['tradingsymbol']} already flat at Zerodha "
+                                        f"(closed outside the bot) - nothing to sell")
+                        return
                     row = self._record(signal_id=sid, leg="EXIT", side="SELL", exchange=p["exchange"],
                                        tradingsymbol=p["tradingsymbol"], qty=p["qty"], order_type="LIMIT",
                                        price=price, status="PLACING", message=why[:200])
@@ -521,24 +606,48 @@ class LiveTrader:
                     self._update(row, price=price)
             except Exception as exc:
                 logger.warning("[Live] sell #%s attempt %d: %s", sid, n + 1, exc)
-                if oid is None:
+                if oid is None and row:
                     self._update(row, status="ERROR", message=str(exc)[:300])
+                    row = None
+            n += 1
             await asyncio.sleep(10)
             if oid:
+                if await self._sold(sid, row, oid):
+                    return
                 try:
+                    st = (await self._order(oid)).get("status")
+                except Exception:
+                    st = None
+                if st in ("CANCELLED", "REJECTED"):
                     o = await self._order(oid)
-                    if o.get("status") == "COMPLETE":
-                        avg = float(o.get("average_price") or 0)
-                        self._update(row, status="COMPLETE", filled_qty=p["qty"], avg_price=avg)
-                        p["state"] = "DONE"
-                        pnl = (avg - float(p.get("buy_avg") or avg)) * p["qty"]
-                        await self._say(f"#{sid} SOLD {p['qty']} {p['tradingsymbol']} @ ₹{avg} | "
-                                        f"P&L ₹{pnl:+,.0f} | today ₹{self.day_pnl():+,.0f}")
-                        return
-                except Exception as exc:
-                    logger.warning("[Live] sell status #%s: %s", sid, exc)
-        await self._say(f"#{sid} EXIT NOT FILLED for {p['tradingsymbol']} after {len(buffers)} tries - "
-                        f"close it in Kite now")
+                    self._update(row, status=st, message=o.get("status_message"))
+                    await self._say(f"#{sid} exit order {st}: {o.get('status_message') or ''} - placing a new one")
+                    row = oid = None
+            if n == len(steps) and not slow_alerted:
+                slow_alerted = True
+                last_alert = _t.monotonic()
+                await self._say(f"#{sid} {p['tradingsymbol']} exit NOT FILLED after {n} tries "
+                                f"(bid ₹{best}) - still trying every 10 s. You can sell in Kite yourself.")
+            elif slow_alerted and _t.monotonic() - last_alert > 300:
+                last_alert = _t.monotonic()
+                await self._say(f"#{sid} {p['tradingsymbol']} exit still NOT FILLED - still trying")
+
+    async def _sold(self, sid: int, row, oid: str) -> bool:
+        p = self._pos[sid]
+        try:
+            o = await self._order(oid)
+        except Exception as exc:
+            logger.warning("[Live] sell status #%s: %s", sid, exc)
+            return False
+        if o.get("status") != "COMPLETE":
+            return False
+        avg = float(o.get("average_price") or 0)
+        self._update(row, status="COMPLETE", filled_qty=p["qty"], avg_price=avg)
+        p["state"] = "DONE"
+        pnl = (avg - float(p.get("buy_avg") or avg)) * p["qty"]
+        await self._say(f"#{sid} SOLD {p['qty']} {p['tradingsymbol']} @ ₹{avg} | "
+                        f"P&L ₹{pnl:+,.0f} | today ₹{self.day_pnl():+,.0f}")
+        return True
 
     # ---------------------------------------------------------------- each cycle
     async def reconcile(self) -> None:
